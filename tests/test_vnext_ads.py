@@ -1,0 +1,175 @@
+"""Unit tests for ADS vNext selection metadata, fingerprint, staging queue, and transaction rollback."""
+
+from __future__ import annotations
+
+import sys
+import types
+from types import SimpleNamespace
+
+if "PySide6" not in sys.modules and "PySide2" not in sys.modules:
+    qtcore = types.ModuleType("PySide6.QtCore")
+    qtcore.QObject = object
+    qtcore.QTimer = object
+    qtcore.QThread = SimpleNamespace(currentThread=lambda: None)
+    qtwidgets = types.ModuleType("PySide6.QtWidgets")
+    qtwidgets.QApplication = SimpleNamespace(instance=lambda: None)
+    pyside = types.ModuleType("PySide6")
+    pyside.QtCore = qtcore
+    pyside.QtWidgets = qtwidgets
+    sys.modules["PySide6"] = pyside
+    sys.modules["PySide6.QtCore"] = qtcore
+    sys.modules["PySide6.QtWidgets"] = qtwidgets
+
+from ads_agent_bridge.addon.AdsAgentBridge.context import (
+    RemoteStagingQueue,
+    _selection_summary,
+    compute_cellview_fingerprint,
+)
+from ads_agent_bridge.addon.AdsAgentBridge.server import _Runtime
+
+
+class _FakeParam:
+    def __init__(self, value: str) -> None:
+        self.value = value
+
+
+class _FakeInstance:
+    def __init__(self, name: str, value: str) -> None:
+        self.name = name
+        self.master_lcv_name = "ads_rflib:R:symbol"
+        self.parameters = {"R": _FakeParam(value)}
+        self.bbox = SimpleNamespace(
+            lower_left=SimpleNamespace(x=1.0, y=2.0),
+            upper_right=SimpleNamespace(x=5.0, y=6.0),
+        )
+
+
+class _FakeShape:
+    def __init__(self, layer: str, net: str, x2: float) -> None:
+        self.layer_id = SimpleNamespace(layer_name=layer)
+        self.net = SimpleNamespace(name=net)
+        self.bbox = SimpleNamespace(
+            lower_left=SimpleNamespace(x=0.0, y=0.0),
+            upper_right=SimpleNamespace(x=x2, y=10.0),
+        )
+
+
+class _FakeTransaction:
+    def __init__(self, design, label: str) -> None:
+        self.design = design
+        self.label = label
+        self._snapshot = None
+
+    def __enter__(self):
+        self._snapshot = {k: v.parameters["R"].value for k, v in self.design.instances.items()}
+        return self
+
+    def commit(self) -> None:
+        self.design._undo_stack.append(self._snapshot)
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None and self._snapshot is not None:
+            for k, val in self._snapshot.items():
+                self.design.instances[k].parameters["R"].value = val
+        return False
+
+
+class _FakeDesign:
+    def __init__(self) -> None:
+        self.lib_name = "demo_lib"
+        self.cell_name = "coupler"
+        self.view_name = "layout"
+        self.instances = {"R1": _FakeInstance("R1", "50 Ohm")}
+        self.shapes = [_FakeShape("M4", "RF_IN", 20.0)]
+        self.nets = {"RF_IN": SimpleNamespace(name="RF_IN")}
+        self._undo_stack: list[dict[str, str]] = []
+
+    def undo(self) -> None:
+        snap = self._undo_stack.pop()
+        for k, val in snap.items():
+            self.instances[k].parameters["R"].value = val
+
+
+def test_selection_metadata_and_fingerprint_detects_edits() -> None:
+    design = _FakeDesign()
+    summary = _selection_summary(design.shapes)
+    assert summary["count"] == 1
+    assert summary["items"][0]["layer"] == "M4"
+    assert summary["items"][0]["net"] == "RF_IN"
+    assert summary["bbox_uu"] == [0.0, 0.0, 20.0, 10.0]
+
+    fp1 = compute_cellview_fingerprint(design)
+    assert fp1.startswith("sha256:")
+    design.instances["R1"].parameters["R"].value = "75 Ohm"
+    fp2 = compute_cellview_fingerprint(design)
+    assert fp1 != fp2
+
+
+def test_remote_staging_queue_multi_group_flow() -> None:
+    q = RemoteStagingQueue()
+    g1 = q.upsert_group(
+        {
+            "workspace": "/tmp/ws",
+            "cellview": "demo_lib:coupler:layout",
+            "cellview_fingerprint": "sha256:abc",
+            "selection": [{"id": "s1", "layer": "M4", "net": "RF_IN"}],
+            "note": "加宽 +2um",
+        }
+    )
+    g2 = q.upsert_group(
+        {
+            "workspace": "/tmp/ws",
+            "cellview": "demo_lib:coupler:layout",
+            "cellview_fingerprint": "sha256:abc",
+            "selection": [{"id": "s2", "layer": "M4", "net": "RF_OUT"}],
+            "note": "间距不变",
+        }
+    )
+    assert g1["group"]["label"] == "A组"
+    assert g2["group"]["label"] == "B组"
+    dispatched = q.dispatch(global_note="保持 50 Ohm 匹配")
+    assert dispatched["state"] == "dispatched"
+    assert len(dispatched["groups"]) == 2
+
+
+def test_vnext_live_run_and_transaction_undo_rollback() -> None:
+    design = _FakeDesign()
+    rt = _Runtime("de", "vnext_test")
+    rt.namespace["de"] = SimpleNamespace(
+        workspace_is_open=lambda: True,
+        active_workspace=lambda: SimpleNamespace(path="/tmp/fake_wrk"),
+        db=SimpleNamespace(Transaction=_FakeTransaction),
+    )
+    rt.namespace["de_app"] = SimpleNamespace(
+        current_window=lambda: object(),
+        get_design_in_uu_from_window=lambda win: design,
+    )
+
+    pre_fp = compute_cellview_fingerprint(design)
+    res = rt._vnext_live_run(
+        {
+            "code": (
+                "def run(api, context):\n"
+                "    d = context['design']\n"
+                "    d.instances['R1'].parameters['R'].value = '75 Ohm'\n"
+                "    return {'r': d.instances['R1'].parameters['R'].value}\n"
+            ),
+            "validate_code": (
+                "def validate(api, context):\n"
+                "    ok = context['design'].instances['R1'].parameters['R'].value == '75 Ohm'\n"
+                "    return {'status': 'passed' if ok else 'failed'}\n"
+            ),
+            "summary": "Tune R1 to 75 Ohm",
+            "patch_id": "p_undo_1",
+        }
+    )
+    assert res["state"] == "passed"
+    assert res["rollback_mode"] == "transaction"
+    assert res["rollback_ready"] is True
+    assert design.instances["R1"].parameters["R"].value == "75 Ohm"
+
+    rb = rt._vnext_live_rollback({"patch_id": "p_undo_1"})
+    assert rb["rolled_back"] is True
+    assert rb["fingerprint_restored"] is True
+    assert rb["after_fingerprint"] == pre_fp
+    assert design.instances["R1"].parameters["R"].value == "50 Ohm"

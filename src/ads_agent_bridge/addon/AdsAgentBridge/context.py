@@ -213,8 +213,64 @@ def _bounded_collection(values, limit=MAX_SELECTION_ITEMS):
     return limited, total, total > limit, True
 
 
-def _object_summary(value):
+def _extract_bbox_uu(value):
+    bbox = _safe_attr(value, "bbox")
+    if bbox is None:
+        return None
+    try:
+        ll = getattr(bbox, "lower_left", None)
+        ur = getattr(bbox, "upper_right", None)
+        if ll is not None and ur is not None:
+            return [float(ll.x), float(ll.y), float(ur.x), float(ur.y)]
+        x1 = _safe_attr(bbox, "x1")
+        y1 = _safe_attr(bbox, "y1")
+        x2 = _safe_attr(bbox, "x2")
+        y2 = _safe_attr(bbox, "y2")
+        if None not in (x1, y1, x2, y2):
+            return [float(x1), float(y1), float(x2), float(y2)]
+    except Exception:
+        return None
+    return None
+
+
+def _extract_layer_name(value):
+    layer_id = _safe_attr(value, "layer_id")
+    if layer_id is not None:
+        for attr in ("layer_name", "name"):
+            found = _safe_attr(layer_id, attr)
+            if found not in (None, ""):
+                return _bounded_text(found, 120)
+    for attr in ("layer_name", "layer"):
+        found = _safe_attr(value, attr)
+        if found not in (None, ""):
+            return _bounded_text(found, 120)
+    if layer_id is not None:
+        return _bounded_text(layer_id, 120)
+    return None
+
+
+def _extract_net_name(value):
+    net = _safe_attr(value, "net")
+    if net is not None:
+        net_name = _safe_attr(net, "name")
+        if net_name not in (None, ""):
+            return _bounded_text(net_name, 160)
+    for attr in ("net_name",):
+        found = _safe_attr(value, attr)
+        if found not in (None, ""):
+            return _bounded_text(found, 160)
+    return None
+
+
+def _object_summary(value, index=0):
     summary = {
+        "id": _bounded_text(
+            _safe_attr(value, "name")
+            or _safe_attr(value, "unique_id")
+            or _safe_attr(value, "id")
+            or f"obj_{index + 1}",
+            160,
+        ),
         "type": type(value).__name__,
         "module": type(value).__module__,
     }
@@ -223,17 +279,107 @@ def _object_summary(value):
         if item not in (None, ""):
             summary[name] = _bounded_text(item)
             break
+    layer = _extract_layer_name(value)
+    if layer:
+        summary["layer"] = layer
+    net = _extract_net_name(value)
+    if net:
+        summary["net"] = net
+    bbox = _extract_bbox_uu(value)
+    if bbox is not None:
+        summary["bbox_uu"] = bbox
     return summary
+
+
+def _union_bbox(items):
+    boxes = [item.get("bbox_uu") for item in items if isinstance(item.get("bbox_uu"), list) and len(item["bbox_uu"]) == 4]
+    if not boxes:
+        return None
+    return [
+        min(b[0] for b in boxes),
+        min(b[1] for b in boxes),
+        max(b[2] for b in boxes),
+        max(b[3] for b in boxes),
+    ]
+
+
+def compute_cellview_fingerprint(design):
+    """Compute a deterministic content SHA-256 fingerprint for a live ADS design."""
+    identity, _ = _design_identity(design)
+    inst_records = []
+    try:
+        instances = _safe_attr(design, "instances")
+        if instances is not None:
+            values = instances.values() if hasattr(instances, "values") else instances
+            for inst in islice(iter(values), 500):
+                params = {}
+                try:
+                    raw_params = getattr(inst, "parameters", None)
+                    if raw_params is not None:
+                        pitems = raw_params.items() if hasattr(raw_params, "items") else []
+                        for k, v in islice(iter(pitems), 40):
+                            params[str(k)] = _bounded_text(_safe_attr(v, "value"), 120)
+                except Exception:
+                    pass
+                inst_records.append(
+                    {
+                        "name": _bounded_text(_safe_attr(inst, "name"), 120),
+                        "master": _bounded_text(_safe_attr(inst, "master_lcv_name"), 160),
+                        "bbox": _extract_bbox_uu(inst),
+                        "params": params,
+                    }
+                )
+    except Exception:
+        pass
+    inst_records.sort(key=lambda r: (r["name"], r["master"]))
+
+    shape_records = []
+    try:
+        shapes = _safe_attr(design, "shapes")
+        if shapes is not None:
+            for shape in islice(iter(shapes), 1000):
+                shape_records.append(
+                    {
+                        "type": type(shape).__name__,
+                        "layer": _extract_layer_name(shape),
+                        "net": _extract_net_name(shape),
+                        "bbox": _extract_bbox_uu(shape),
+                    }
+                )
+    except Exception:
+        pass
+    shape_records.sort(key=lambda r: (str(r["type"]), str(r["layer"]), str(r["bbox"])))
+
+    net_names = []
+    try:
+        nets = _safe_attr(design, "nets")
+        if nets is not None:
+            values = nets.values() if hasattr(nets, "values") else nets
+            for net in islice(iter(values), 500):
+                net_names.append(_bounded_text(_safe_attr(net, "name"), 120))
+    except Exception:
+        pass
+    net_names.sort()
+
+    material = {
+        "identity": identity,
+        "instances": inst_records,
+        "shapes": shape_records,
+        "nets": net_names,
+    }
+    encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def _selection_summary(values):
     limited, count, truncated, count_is_exact = _bounded_collection(values)
-    items = [_object_summary(item) for item in limited]
+    items = [_object_summary(item, index=idx) for idx, item in enumerate(limited)]
     kinds = {item["type"] for item in items}
     return {
         "count": count,
         "count_is_exact": count_is_exact,
         "items": items,
+        "bbox_uu": _union_bbox(items),
         "truncated": truncated,
         "homogeneous": len(kinds) <= 1,
     }
@@ -666,3 +812,108 @@ class ContextRegistry:
             self._records.clear()
             self._keys.clear()
             self._ui_status = {"state": "stopped", "profile": self.profile}
+
+
+class RemoteStagingQueue:
+    """In-ADS multi-group staging queue synced by Agent-host Runtime over local/SSH."""
+
+    def __init__(self, eda="ads"):
+        self.eda = eda
+        self._lock = threading.RLock()
+        self._batch_seq = 1
+        self._group_seq = 0
+        self._batch = self._fresh_batch()
+
+    def _fresh_batch(self):
+        now = _utc_now()
+        day = _datetime.datetime.now(_datetime.timezone.utc).strftime("%Y%m%d")
+        return {
+            "batch_id": f"ads_batch_{day}_{self._batch_seq:03d}",
+            "state": "collecting",
+            "global_note": "",
+            "groups": [],
+            "created_at": now,
+            "updated_at": now,
+            "dispatched_at": None,
+        }
+
+    def next_label(self):
+        with self._lock:
+            idx = len(self._batch["groups"])
+            return f"{chr(ord('A') + idx)}组" if 0 <= idx < 26 else f"G{idx + 1}组"
+
+    def count(self):
+        with self._lock:
+            return len(self._batch["groups"])
+
+    def snapshot(self):
+        with self._lock:
+            return copy.deepcopy(self._batch)
+
+    def upsert_group(self, data):
+        with self._lock:
+            self._group_seq += 1
+            groups = self._batch["groups"]
+            group_id = str(data.get("group_id") or "").strip() or f"G{self._group_seq}"
+            now = _utc_now()
+            idx = next((i for i, g in enumerate(groups) if g.get("group_id") == group_id), None)
+            label = str(data.get("label") or "").strip() or (
+                groups[idx]["label"]
+                if idx is not None
+                else (
+                    f"{chr(ord('A') + len(groups))}组"
+                    if len(groups) < 26
+                    else f"G{len(groups) + 1}组"
+                )
+            )
+            record = {
+                "group_id": group_id,
+                "label": label,
+                "eda": self.eda,
+                "workspace": str(data.get("workspace") or ""),
+                "cellview": str(data.get("cellview") or ""),
+                "cellview_fingerprint": str(data.get("cellview_fingerprint") or ""),
+                "selection": copy.deepcopy(data.get("selection") or []),
+                "bbox_uu": copy.deepcopy(data.get("bbox_uu")),
+                "note": str(data.get("note") or "").strip(),
+                "created_at": groups[idx]["created_at"] if idx is not None else now,
+                "updated_at": now,
+            }
+            if idx is not None:
+                groups[idx] = record
+            else:
+                groups.append(record)
+            self._batch["state"] = "collecting"
+            self._batch["dispatched_at"] = None
+            self._batch["updated_at"] = now
+            return {"group": copy.deepcopy(record), "batch": copy.deepcopy(self._batch)}
+
+    def dispatch(self, global_note=None):
+        with self._lock:
+            if not self._batch["groups"]:
+                raise ValueError("cannot dispatch empty ADS staging queue")
+            if global_note is not None:
+                self._batch["global_note"] = str(global_note).strip()
+            now = _utc_now()
+            self._batch["state"] = "dispatched"
+            self._batch["dispatched_at"] = now
+            self._batch["updated_at"] = now
+            return copy.deepcopy(self._batch)
+
+    def delete_group(self, group_id):
+        with self._lock:
+            before = len(self._batch["groups"])
+            self._batch["groups"] = [
+                g for g in self._batch["groups"] if g.get("group_id") != group_id
+            ]
+            removed = len(self._batch["groups"]) != before
+            if removed:
+                self._batch["updated_at"] = _utc_now()
+            return removed, copy.deepcopy(self._batch)
+
+    def clear(self):
+        with self._lock:
+            self._batch_seq += 1
+            self._group_seq = 0
+            self._batch = self._fresh_batch()
+            return copy.deepcopy(self._batch)

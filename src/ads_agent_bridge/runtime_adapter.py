@@ -102,6 +102,10 @@ _OPERATIONS = {
     "session.status": {"handler": "_execute_session_status", "mutates": False},
     "session.shutdown": {"handler": "_execute_session_shutdown", "mutates": True},
     "session.launch": {"handler": "_execute_session_launch", "mutates": True},
+    "vnext.context": {"handler": "_execute_vnext_context", "mutates": False},
+    "vnext.run": {"handler": "_execute_vnext_run", "mutates": True},
+    "vnext.rollback": {"handler": "_execute_vnext_rollback", "mutates": True},
+    "vnext.job_status": {"handler": "_execute_vnext_job_status", "mutates": False},
 }
 
 
@@ -1407,6 +1411,231 @@ class _AdsAdapterBase:
             },
         )
 
+    def _select_vnext_slot(self, slot: str | None, profile: str) -> str | None:
+        if slot:
+            return str(slot)
+        from .bridge_client import list_sessions
+
+        sessions = list_sessions(profile)
+        if len(sessions) == 1:
+            return str(sessions[0].get("slot") or "") or None
+        return None
+
+    def _execute_vnext_context(
+        self,
+        request,
+        context,
+        slot,
+        profile,
+        continuation_record,
+        decoded_context,
+        context_id,
+        native_continuation,
+    ):
+        del context, continuation_record, decoded_context, context_id, native_continuation
+        _, AdapterResult, _, _, _ = _runtime_imports()
+        version = ""
+        try:
+            instance = select_instance(request.target.get("instance"))
+            version = str(instance.product_version or instance.year or "")
+        except Exception:
+            version = ""
+
+        selected_slot = self._select_vnext_slot(slot, profile)
+        if selected_slot is not None:
+            try:
+                resp = bridge_request("vnext_context", {}, selected_slot, profile, timeout=5.0)
+                if resp.get("ok") and isinstance(resp.get("result"), dict):
+                    data = dict(resp["result"])
+                    if version:
+                        data["version"] = version
+                    return AdapterResult(status="passed", result=data)
+            except Exception:
+                pass
+        return AdapterResult(
+            status="passed",
+            result={
+                "version": version,
+                "active_session": None,
+                "fingerprints": {},
+                "staged_batch": None,
+            },
+        )
+
+    def _execute_vnext_run(
+        self,
+        request,
+        context,
+        slot,
+        profile,
+        continuation_record,
+        decoded_context,
+        context_id,
+        native_continuation,
+    ):
+        del continuation_record, decoded_context, context_id, native_continuation
+        _, AdapterResult, _, _, _ = _runtime_imports()
+        mode = str(request.payload.get("mode") or "")
+        code = str(request.payload.get("code") or "")
+        validate_code = request.payload.get("validate_code")
+        summary = str(request.payload.get("summary") or request.purpose)
+        patch_id = str(request.payload.get("patch_id") or f"vnext-{request.run_id[-12:]}")
+
+        if mode == "live_patch":
+            selected_slot = self._select_vnext_slot(slot, profile)
+            if not selected_slot:
+                raise RuntimeError("No live ADS GUI session is available for mode='live_patch'")
+            args = {
+                "code": code,
+                "validate_code": validate_code,
+                "summary": summary,
+                "patch_id": patch_id,
+                "staged_batch": request.payload.get("staged_batch"),
+                "workspace": request.payload.get("workspace"),
+                "cellview": request.payload.get("cellview"),
+                "purpose": request.purpose,
+                "admission": context.admission,
+            }
+            resp = bridge_request(
+                "vnext_live_run",
+                args,
+                selected_slot,
+                profile,
+                timeout=float(request.payload.get("wait_seconds") or 120),
+            )
+            if not resp.get("ok"):
+                from eda_bridge_runtime.errors import ExecutionError
+
+                failure = resp.get("failure") or {}
+                raise ExecutionError(
+                    failure.get("code", "execution_failed"),
+                    str(resp.get("error") or "ADS vNext live_patch failed"),
+                    phase=failure.get("phase", "execution"),
+                    evidence=failure.get("evidence"),
+                )
+            return AdapterResult(status="passed", result=dict(resp.get("result") or {}))
+
+        if mode == "copy_solve":
+            from .design_plan import workspace_fingerprint
+
+            workspace = request.payload.get("workspace")
+            if not workspace:
+                raise ValueError("ADS copy_solve requires a workspace path")
+            source = Path(str(workspace)).expanduser().resolve()
+            instance = select_instance(request.target.get("instance"))
+            version = str(instance.product_version or instance.year)
+            output_dir = source.parent / f"{source.name}_{patch_id}"
+            fp = workspace_fingerprint(source)
+            val_source = (
+                str(validate_code)
+                if isinstance(validate_code, str) and validate_code.strip()
+                else "def validate(api, context):\n    return {'status': 'passed'}\n"
+            )
+            plan = {
+                "schema_version": "eda.native-program/v1",
+                "runtime": f"ads.python.{profile}",
+                "mode": "background",
+                "effect": "mutate",
+                "program": {"language": "python", "source": code},
+                "scope": {
+                    "resource_kind": "ads-workspace",
+                    "selectors": {
+                        "instance": instance.instance_id,
+                        "version": version,
+                        "profile": profile,
+                    },
+                    "read_paths": [str(source)],
+                    "write_paths": [str(output_dir)],
+                    "artifacts": [],
+                },
+                "transaction": {
+                    "strategy": "adapter_staging",
+                    "source_fingerprints": {str(source): fp},
+                    "fresh_reopen": True,
+                    "promotion": "on_validation",
+                },
+                "validation": {
+                    "program": {"language": "python", "source": val_source},
+                    "required_artifacts": [],
+                },
+                "limits": {
+                    "timeout_seconds": int(request.payload.get("wait_seconds") or 600),
+                    "max_output_bytes": 1048576,
+                },
+            }
+            result = execute_native_program(
+                plan,
+                redact_paths=False,
+                admission=context.admission,
+            )
+            return AdapterResult(
+                status="passed",
+                result={
+                    "state": "passed",
+                    "patch_id": patch_id,
+                    "workspace": str(output_dir),
+                    "diff_summary": summary,
+                    "rollback_mode": "none",
+                    "rollback_ready": False,
+                    "program_result": result.get("program_result"),
+                    "validation_result": result.get("validation_result"),
+                    "evidence_paths": [str(output_dir)],
+                },
+            )
+
+        raise ValueError(f"Unsupported vnext.run mode: {mode!r}")
+
+    def _execute_vnext_rollback(
+        self,
+        request,
+        context,
+        slot,
+        profile,
+        continuation_record,
+        decoded_context,
+        context_id,
+        native_continuation,
+    ):
+        del continuation_record, decoded_context, context_id, native_continuation
+        _, AdapterResult, _, _, _ = _runtime_imports()
+        selected_slot = self._select_vnext_slot(slot, profile)
+        if not selected_slot:
+            raise RuntimeError("No live ADS GUI session is available for vnext.rollback")
+        resp = bridge_request(
+            "vnext_live_rollback",
+            {
+                "patch_id": str(request.payload.get("patch_id") or ""),
+                "rollback_mode": str(request.payload.get("rollback_mode") or ""),
+                "purpose": request.purpose,
+                "admission": context.admission,
+            },
+            selected_slot,
+            profile,
+            timeout=30.0,
+        )
+        if not resp.get("ok"):
+            raise RuntimeError(str(resp.get("error") or "ADS vNext rollback failed"))
+        return AdapterResult(status="passed", result=dict(resp.get("result") or {}))
+
+    def _execute_vnext_job_status(
+        self,
+        request,
+        context,
+        slot,
+        profile,
+        continuation_record,
+        decoded_context,
+        context_id,
+        native_continuation,
+    ):
+        del context, slot, profile, continuation_record, decoded_context, context_id, native_continuation
+        _, AdapterResult, _, _, _ = _runtime_imports()
+        from eda_bridge_runtime import JobStore
+
+        jobs_path = default_ledger_path().parent / "jobs.sqlite3"
+        job = JobStore(jobs_path).get(str(request.payload["job_id"]))
+        return AdapterResult(status="passed", result=job)
+
 
 def build_runtime(ledger_path: str | Path):
     Adapter, _, ExecutionLedger, Runtime, _ = _runtime_imports()
@@ -1442,7 +1671,15 @@ def serve(ledger_path: str | Path, input_stream, output_stream) -> None:
             job_id,
         ]
 
-    service = DurableService(
+    class AdsDurableService(DurableService):
+        def should_detach(self, request):
+            if request.operation == "vnext.rollback":
+                return False
+            if request.operation == "vnext.run" and request.payload.get("mode") == "live_patch":
+                return False
+            return super().should_detach(request)
+
+    service = AdsDurableService(
         jobs_path, ledger_path, runtime_factory=build_runtime, worker_command=command
     )
     serve_json_lines(input_stream, output_stream, service.handle)

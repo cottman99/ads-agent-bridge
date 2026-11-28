@@ -38,7 +38,7 @@ def setup_profile(profile, addon):
     try:
         server = BridgeServer(profile)
         server.start()
-        ui = ContextUi(profile, server.contexts)
+        ui = ContextUi(profile, server.contexts, staging=server.staging)
         ui.setup(addon)
     except Exception:
         if server is not None:

@@ -37,9 +37,17 @@ except ImportError:
     from eda_bridge_runtime.python_execution import BoundedTextIO, execute_python
 
 try:
-    from .context import ContextRegistry
+    from .context import (
+        ContextRegistry,
+        RemoteStagingQueue,
+        compute_cellview_fingerprint,
+    )
 except ImportError:
-    from context import ContextRegistry
+    from context import (
+        ContextRegistry,
+        RemoteStagingQueue,
+        compute_cellview_fingerprint,
+    )
 
 try:
     from .contracts import (
@@ -198,7 +206,9 @@ class _Runtime:
         self.profile = profile
         self.slot = slot
         self.contexts = ContextRegistry(profile, slot=slot)
+        self.staging = RemoteStagingQueue(eda="ads")
         self._live_patch_journal: dict[str, dict[str, Any]] = {}
+        self._vnext_patch_journal: dict[str, dict[str, Any]] = {}
         self._shutdown_state: dict[str, Any] = {"state": "idle"}
         self._dialog_action_state: dict[str, Any] = {"state": "idle"}
         self.namespace: dict[str, Any] = {"__builtins__": __builtins__, "Path": Path}
@@ -324,7 +334,226 @@ class _Runtime:
             return self._safe_shutdown()
         if command == "native.execute":
             return self._native_execute(args)
+        if command == "vnext_context":
+            return self._vnext_context()
+        if command == "vnext_staging_snapshot":
+            return self.staging.snapshot()
+        if command == "vnext_staging_upsert":
+            return self.staging.upsert_group(args)
+        if command == "vnext_staging_dispatch":
+            return self.staging.dispatch(global_note=args.get("global_note"))
+        if command == "vnext_staging_clear":
+            return self.staging.clear()
+        if command == "vnext_live_run":
+            return self._vnext_live_run(args)
+        if command == "vnext_live_rollback":
+            return self._vnext_live_rollback(args)
         raise ValueError(f"Unsupported command: {command}")
+
+    def _vnext_active_design_info(self) -> tuple[Any | None, str | None, str | None]:
+        de = self.namespace.get("de")
+        de_app = self.namespace.get("de_app")
+        workspace = None
+        if de is not None:
+            try:
+                if de.workspace_is_open():
+                    workspace = str(Path(de.active_workspace().path).resolve())
+            except Exception:
+                workspace = None
+        design = None
+        cellview = None
+        if de_app is not None:
+            try:
+                window = de_app.current_window()
+                if window is not None:
+                    design = de_app.get_design_in_uu_from_window(window)
+            except Exception:
+                design = None
+        if design is not None:
+            cellview = ":".join(
+                str(getattr(design, name, "") or "") for name in ("lib_name", "cell_name", "view_name")
+            )
+        return design, workspace, cellview
+
+    def _vnext_context(self) -> dict[str, Any]:
+        design, workspace, cellview = self._vnext_active_design_info()
+        fingerprints: dict[str, str] = {}
+        active_session: dict[str, Any] = {
+            "profile": self.profile,
+            "slot": self.slot,
+            "pid": os.getpid(),
+            "display": os.environ.get("DISPLAY"),
+            "workspace": workspace,
+            "cellview": cellview,
+        }
+        if design is not None and cellview:
+            fp = compute_cellview_fingerprint(design)
+            fingerprints[f"{workspace or ''}|{cellview}"] = fp
+            active_session["cellview_fingerprint"] = fp
+        return {
+            "version": os.environ.get("HPEESOF_DIR", ""),
+            "active_session": active_session,
+            "fingerprints": fingerprints,
+            "staged_batch": self.staging.snapshot(),
+        }
+
+    def _vnext_live_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        code = _required_text(args, "code")
+        summary = str(args.get("summary") or "vNext live patch")[:240]
+        patch_id = str(args.get("patch_id") or f"vnext-{int(time.time() * 1000)}")[:80]
+        validate_code = args.get("validate_code")
+        expected_cellview = str(args.get("cellview") or "").strip() or None
+        expected_workspace = str(args.get("workspace") or "").strip() or None
+
+        design, workspace, cellview = self._vnext_active_design_info()
+        if self.profile == "de":
+            if expected_workspace and workspace and not _same_path(expected_workspace, workspace):
+                raise ExecutionError(
+                    "target_changed",
+                    f"Active workspace mismatch: expected {expected_workspace}, got {workspace}",
+                )
+            if expected_cellview:
+                design, cellview = self._resolve_live_design(expected_cellview, activate=True)
+
+        pre_fp = compute_cellview_fingerprint(design) if design is not None else None
+        de = self.namespace.get("de")
+        api = SimpleNamespace(
+            **{
+                key: value
+                for key, value in self.namespace.items()
+                if key in {"de", "dds", "ael", "de_app"}
+            }
+        )
+        tx_type = None
+        if de is not None and self.profile == "de":
+            try:
+                from keysight.ads.de import db_uu
+
+                api.db = db_uu
+                tx_type = getattr(db_uu, "Transaction", None)
+            except Exception:
+                tx_type = getattr(getattr(de, "db", None), "Transaction", None)
+
+        staged_batch = args.get("staged_batch") or self.staging.snapshot()
+        context = {
+            "workspace": workspace,
+            "cellview": cellview,
+            "design": design,
+            "staged_batch": staged_batch,
+            "groups": list((staged_batch or {}).get("groups") or []),
+            "mode": "live_patch",
+            "summary": summary,
+            "patch_id": patch_id,
+        }
+
+        program = {"language": "python", "source": code}
+        max_out = int(args.get("max_output_bytes") or 1048576)
+        started = time.monotonic()
+        used_transaction = False
+
+        if design is not None and tx_type is not None:
+            with tx_type(design, f"EDA vNext {patch_id}") as tx:
+                program_result = execute_python(program, api, context, max_output_bytes=max_out)
+                tx.commit()
+                used_transaction = True
+        else:
+            program_result = execute_python(program, api, context, max_output_bytes=max_out)
+
+        post_fp = compute_cellview_fingerprint(design) if design is not None else None
+        can_undo = bool(design is not None and used_transaction and callable(getattr(design, "undo", None)))
+        can_revert = bool(design is not None and callable(getattr(design, "revert_design", None)))
+        rollback_mode = "transaction" if can_undo else ("revert_unsaved" if can_revert else "none")
+
+        validation_result = None
+        if isinstance(validate_code, str) and validate_code.strip():
+            val_program = {"language": "python", "source": validate_code}
+            validation_result = execute_python(
+                val_program, api, context, entrypoint="validate", max_output_bytes=max_out
+            )
+            if validation_result.get("status") != "passed":
+                if can_undo:
+                    with contextlib.suppress(Exception):
+                        design.undo()
+                raise ExecutionError(
+                    "validation_failed",
+                    "ADS vNext live validation did not pass",
+                    phase="validation",
+                    evidence={
+                        "program_result": program_result,
+                        "validation_result": validation_result,
+                        "auto_undone": can_undo,
+                    },
+                )
+
+        if design is not None and rollback_mode != "none":
+            self._vnext_patch_journal[patch_id] = {
+                "workspace": workspace,
+                "cellview": cellview,
+                "pre_fingerprint": pre_fp,
+                "post_fingerprint": post_fp,
+                "rollback_mode": rollback_mode,
+            }
+
+        elapsed_ms = round((time.monotonic() - started) * 1000, 3)
+        return {
+            "state": "passed",
+            "patch_id": patch_id,
+            "workspace": workspace,
+            "cellview": cellview,
+            "pre_fingerprint": pre_fp,
+            "post_fingerprint": post_fp,
+            "fingerprint_changed": pre_fp != post_fp,
+            "diff_summary": summary,
+            "rollback_mode": rollback_mode,
+            "rollback_ready": rollback_mode != "none",
+            "program_result": program_result,
+            "validation_result": validation_result,
+            "elapsed_ms": elapsed_ms,
+        }
+
+    def _vnext_live_rollback(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self.profile != "de":
+            raise RuntimeError("vnext_live_rollback requires the ADS DE profile")
+        patch_id = _required_text(args, "patch_id")
+        record = self._vnext_patch_journal.get(patch_id)
+        if record is None:
+            raise RuntimeError(f"ADS vNext live patch {patch_id!r} is not available for rollback")
+        expected_cv = record.get("cellview")
+        if expected_cv:
+            design, _ = self._resolve_live_design(expected_cv, activate=True)
+        else:
+            design, _, _ = self._vnext_active_design_info()
+            if design is None:
+                raise RuntimeError("No active ADS design available for rollback")
+
+        current_fp = compute_cellview_fingerprint(design)
+        if record.get("post_fingerprint") and current_fp != record["post_fingerprint"]:
+            raise RuntimeError(
+                "ADS live rollback refused because the design changed after the patch"
+            )
+
+        mode = record["rollback_mode"]
+        started = time.monotonic()
+        if mode == "transaction":
+            design.undo()
+        elif mode == "revert_unsaved":
+            design.revert_design()
+        else:
+            raise RuntimeError(f"Unsupported rollback mode: {mode}")
+        elapsed_ms = round((time.monotonic() - started) * 1000, 3)
+
+        after_fp = compute_cellview_fingerprint(design)
+        restored = bool(record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"])
+        del self._vnext_patch_journal[patch_id]
+        return {
+            "rolled_back": True,
+            "patch_id": patch_id,
+            "rollback_mode": mode,
+            "elapsed_ms": elapsed_ms,
+            "fingerprint_restored": restored,
+            "pre_fingerprint": record.get("pre_fingerprint"),
+            "after_fingerprint": after_fp,
+        }
 
     def _native_execute(self, args: dict[str, Any]) -> dict[str, Any]:
         plan = validate_native_program(args.get("plan"))
@@ -1685,6 +1914,10 @@ class BridgeServer:
     @property
     def contexts(self) -> ContextRegistry:
         return self._runtime.contexts
+
+    @property
+    def staging(self) -> RemoteStagingQueue:
+        return self._runtime.staging
 
     def start(self) -> None:
         self._dispatcher.start()

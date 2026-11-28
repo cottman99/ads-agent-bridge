@@ -15,10 +15,12 @@ except ImportError:
 
 MENU_NAME = "ADS Context"
 ACTION_NAME = "Copy ADS Context"
+ANNOTATE_ACTION_NAME = "Annotate Selection (vNext)"
 DE_POPUP_CALLBACK = "AdsAgentBridge.Context.DesignPopup"
 DE_MAIN_POPUP_CALLBACK = "AdsAgentBridge.Context.WorkspacePopup"
 QT_MENU_OBJECT_NAME = "AdsAgentBridge.Context.Menu"
 QT_ACTION_OBJECT_NAME = "AdsAgentBridge.Context.Action"
+QT_ANNOTATE_OBJECT_NAME = "AdsAgentBridge.Context.Annotate"
 
 
 def _safe_call(value, name, *args):
@@ -31,9 +33,10 @@ def _safe_call(value, name, *args):
 class ContextUi:
     """Own callback registrations and menu objects for one ADS profile."""
 
-    def __init__(self, profile, registry):
+    def __init__(self, profile, registry, staging=None):
         self.profile = profile
         self.registry = registry
+        self.staging = staging
         self._de_app = None
         self._de_module = None
         self._de_app_module = None
@@ -156,6 +159,59 @@ class ContextUi:
         del action
         return self._capture_de_window(window)
 
+    def _annotate_de_window(self, action, window):
+        del action
+        if self.staging is None:
+            return self._capture_de_window(window)
+        try:
+            from .context import compute_cellview_fingerprint
+            from .popover import show_annotation_popover
+        except ImportError:
+            from context import compute_cellview_fingerprint
+            from popover import show_annotation_popover
+
+        design = self._design_from_window(window)
+        envelope = self.registry.capture_design(design, window, "popover-vnext")
+        identity = envelope.get("target", {}).get("identity", {})
+        cellview = envelope.get("target", {}).get("display_name") or ""
+        workspace = identity.get("workspace_path") or self._workspace_path()
+        selection_info = envelope.get("selection") or {}
+        items = list(selection_info.get("items") or [])
+        fingerprint = compute_cellview_fingerprint(design)
+        layers = sorted({item.get("layer") for item in items if item.get("layer")})
+        layer_str = f" ({', '.join(layers[:3])})" if layers else ""
+        if items:
+            summary_text = f"{len(items)} selected{layer_str} · {cellview}"
+        else:
+            summary_text = f"active design · {cellview}"
+
+        def _stage(note_text: str):
+            self.staging.upsert_group(
+                {
+                    "eda": "ads",
+                    "workspace": workspace,
+                    "cellview": cellview,
+                    "cellview_fingerprint": fingerprint,
+                    "selection": items,
+                    "bbox_uu": selection_info.get("bbox_uu"),
+                    "note": note_text,
+                }
+            )
+
+        def _dispatch(note_text: str):
+            _stage(note_text)
+            self.staging.dispatch()
+
+        show_annotation_popover(
+            group_label=self.staging.next_label(),
+            summary_text=summary_text,
+            staged_count=self.staging.count(),
+            on_stage=_stage,
+            on_dispatch=_dispatch,
+            on_clear=self.staging.clear,
+        )
+        return self.staging.snapshot()
+
     def _supported_de_window(self, window_or_definition):
         window_type = getattr(window_or_definition, "window_type", None)
         window_types = self._de_app_module.WindowType
@@ -171,9 +227,16 @@ class ContextUi:
         return window_type in supported
 
     def _replace_native_action(self, menu):
-        existing = _safe_call(menu, "find_action", ACTION_NAME)
-        if existing is not None:
-            _safe_call(menu, "remove_action", existing)
+        for name in (ANNOTATE_ACTION_NAME, ACTION_NAME):
+            existing = _safe_call(menu, "find_action", name)
+            if existing is not None:
+                _safe_call(menu, "remove_action", existing)
+        if self.staging is not None:
+            annotate_action = self._de_app_module.Action(
+                ANNOTATE_ACTION_NAME, self._guard(self._annotate_de_window), None
+            )
+            _safe_call(annotate_action, "set_shortcut", "Ctrl+Shift+A")
+            menu.add_action(annotate_action)
         action = self._de_app_module.Action(ACTION_NAME, self._guard(self._de_action), None)
         menu.add_action(action)
 
