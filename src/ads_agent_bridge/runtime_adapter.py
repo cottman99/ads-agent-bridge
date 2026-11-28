@@ -1634,7 +1634,24 @@ class _AdsAdapterBase:
 
         jobs_path = default_ledger_path().parent / "jobs.sqlite3"
         job = JobStore(jobs_path).get(str(request.payload["job_id"]))
-        return AdapterResult(status="passed", result=job)
+        result_envelope = job.get("result") or {}
+        inner_data = ((result_envelope.get("result") or {}).get("data")) or {}
+        return AdapterResult(
+            status="passed",
+            result={
+                "job_id": job["job_id"],
+                "state": job["state"],
+                "diff_summary": inner_data.get("diff_summary"),
+                "metrics": inner_data.get("metrics"),
+                "artifacts": (result_envelope.get("result") or {}).get("artifacts", []),
+                "evidence_paths": inner_data.get("evidence_paths") or [],
+                "program_result": inner_data.get("program_result"),
+                "validation_result": inner_data.get("validation_result"),
+                "rollback_mode": inner_data.get("rollback_mode", "none"),
+                "rollback_ready": bool(inner_data.get("rollback_ready", False)),
+                "error": result_envelope.get("error"),
+            },
+        )
 
 
 def build_runtime(ledger_path: str | Path):

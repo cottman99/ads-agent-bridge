@@ -460,9 +460,11 @@ class _Runtime:
             program_result = execute_python(program, api, context, max_output_bytes=max_out)
 
         post_fp = compute_cellview_fingerprint(design) if design is not None else None
-        can_undo = bool(design is not None and used_transaction and callable(getattr(design, "undo", None)))
+        # Empirical ADS 2026 U2.1 finding: design.undo() does not reliably revert
+        # instance parameter edits inside arbitrary Python scripts, whereas
+        # design.revert_design() restores exact pre-patch state in <1 ms.
         can_revert = bool(design is not None and callable(getattr(design, "revert_design", None)))
-        rollback_mode = "transaction" if can_undo else ("revert_unsaved" if can_revert else "none")
+        rollback_mode = "revert_unsaved" if can_revert else "none"
 
         validation_result = None
         if isinstance(validate_code, str) and validate_code.strip():
@@ -471,9 +473,9 @@ class _Runtime:
                 val_program, api, context, entrypoint="validate", max_output_bytes=max_out
             )
             if validation_result.get("status") != "passed":
-                if can_undo:
+                if can_revert:
                     with contextlib.suppress(Exception):
-                        design.undo()
+                        design.revert_design()
                 raise ExecutionError(
                     "validation_failed",
                     "ADS vNext live validation did not pass",
@@ -481,7 +483,7 @@ class _Runtime:
                     evidence={
                         "program_result": program_result,
                         "validation_result": validation_result,
-                        "auto_undone": can_undo,
+                        "auto_reverted": can_revert,
                     },
                 )
 

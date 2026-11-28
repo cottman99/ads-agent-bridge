@@ -84,7 +84,7 @@ class _FakeDesign:
         self.nets = {"RF_IN": SimpleNamespace(name="RF_IN")}
         self._undo_stack: list[dict[str, str]] = []
 
-    def undo(self) -> None:
+    def revert_design(self) -> None:
         snap = self._undo_stack.pop()
         for k, val in snap.items():
             self.instances[k].parameters["R"].value = val
@@ -164,7 +164,7 @@ def test_vnext_live_run_and_transaction_undo_rollback() -> None:
         }
     )
     assert res["state"] == "passed"
-    assert res["rollback_mode"] == "transaction"
+    assert res["rollback_mode"] == "revert_unsaved"
     assert res["rollback_ready"] is True
     assert design.instances["R1"].parameters["R"].value == "75 Ohm"
 
