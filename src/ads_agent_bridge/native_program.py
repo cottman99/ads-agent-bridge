@@ -94,10 +94,15 @@ def _run_program(
     )
     worker = files("ads_agent_bridge").joinpath("native_program_worker.py")
     environment = _environment(instance.install_root)
+    # ADS and Runtime can use different Python ABIs. Keep ADS's compiled
+    # packages ahead of Runtime's site-packages (in particular NumPy).
+    python_root = Path(instance.python_executable).parent
+    vendor_sites = [python_root / "Lib" / "site-packages"]
+    vendor_sites.extend(sorted((python_root / "lib").glob("python*/site-packages")))
     environment["PYTHONPATH"] = (
-        str(Path(str(files("eda_bridge_runtime"))).parent)
-        + os.pathsep
-        + environment.get("PYTHONPATH", "")
+        os.pathsep.join(str(path) for path in vendor_sites if path.is_dir())
+        + os.pathsep + str(Path(str(files("eda_bridge_runtime"))).parent)
+        + os.pathsep + environment.get("PYTHONPATH", "")
     )
     completed = run_owned_process(
         [
