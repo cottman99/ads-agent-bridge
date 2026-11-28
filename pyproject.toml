@@ -23,12 +23,7 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-  "beautifulsoup4>=4.12,<5",
   "eda-bridge-runtime>=0.2.0a2,<0.3",
-  "html2text>=2024.2.26,<2027",
-  "Pillow>=11.2.1,<13",
-  "platformdirs>=4,<5",
-  "python-xlib>=0.33,<1; sys_platform == 'linux'",
 ]
 
 [project.urls]
@@ -38,6 +33,12 @@ Issues = "https://github.com/cottman99/ads-agent-bridge/issues"
 Changelog = "https://github.com/cottman99/ads-agent-bridge/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
+rich = [
+  "beautifulsoup4>=4.12,<5",
+  "html2text>=2024.2.26,<2027",
+  "Pillow>=11.2.1,<13",
+  "python-xlib>=0.33,<1; sys_platform == 'linux'",
+]
 test = ["pytest>=8,<10"]
 
 [project.scripts]

@@ -2008,6 +2008,7 @@ class BridgeServer:
             "token": self._token,
             "slot": self.slot,
             "profile": self.profile,
+            "display": os.environ.get("DISPLAY"),
             "started_at": self._started_at,
             "ads_version": os.environ.get("HPEESOF_DIR", ""),
             "managed_session_id": os.environ.get("ADS_AGENT_MANAGED_SESSION_ID"),

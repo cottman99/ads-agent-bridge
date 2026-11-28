@@ -173,3 +173,35 @@ def test_vnext_live_run_and_transaction_undo_rollback() -> None:
     assert rb["fingerprint_restored"] is True
     assert rb["after_fingerprint"] == pre_fp
     assert design.instances["R1"].parameters["R"].value == "50 Ohm"
+
+
+def test_select_vnext_slot_prefers_staged_window_then_matching_workspace() -> None:
+    from ads_agent_bridge.runtime_adapter import _AdsAdapterBase
+
+    adapter = _AdsAdapterBase()
+    probed = [
+        {
+            "slot": "win_old",
+            "reachable": True,
+            "workspace": "/ws/lna_wrk",
+            "cellview": "lib:lna:layout",
+            "staged_count": 0,
+            "staged_updated_at": "",
+            "started_at": "2026-11-28T01:00:00Z",
+        },
+        {
+            "slot": "win_staged",
+            "reachable": True,
+            "workspace": "/ws/pa_wrk",
+            "cellview": "lib:pa:schematic",
+            "staged_count": 2,
+            "staged_updated_at": "2026-11-28T02:00:00Z",
+            "started_at": "2026-11-28T01:30:00Z",
+        },
+    ]
+    assert adapter._select_vnext_slot(None, "de", probed=probed) == "win_staged"
+    assert (
+        adapter._select_vnext_slot(None, "de", workspace="/ws/lna_wrk", probed=probed) == "win_old"
+    )
+    assert adapter._select_vnext_slot("explicit_slot", "de", probed=probed) == "explicit_slot"
+

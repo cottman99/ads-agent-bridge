@@ -1411,15 +1411,91 @@ class _AdsAdapterBase:
             },
         )
 
-    def _select_vnext_slot(self, slot: str | None, profile: str) -> str | None:
-        if slot:
-            return str(slot)
+    def _probe_live_vnext_sessions(self, profile: str) -> list[dict[str, Any]]:
         from .bridge_client import list_sessions
 
-        sessions = list_sessions(profile)
-        if len(sessions) == 1:
-            return str(sessions[0].get("slot") or "") or None
-        return None
+        discovered: list[dict[str, Any]] = []
+        for sess in list_sessions(profile):
+            s_slot = str(sess.get("slot") or "").strip()
+            if not s_slot:
+                continue
+            entry: dict[str, Any] = {
+                "slot": s_slot,
+                "profile": sess.get("profile") or profile,
+                "pid": sess.get("pid"),
+                "display": sess.get("display"),
+                "started_at": sess.get("started_at"),
+                "reachable": False,
+                "workspace": None,
+                "cellview": None,
+                "staged_count": 0,
+                "staged_updated_at": "",
+            }
+            try:
+                resp = bridge_request("vnext_context", {}, s_slot, profile, timeout=2.5)
+                if resp.get("ok") and isinstance(resp.get("result"), dict):
+                    res = resp["result"]
+                    active = res.get("active_session") or {}
+                    batch = res.get("staged_batch") or {}
+                    groups = batch.get("groups") or []
+                    entry.update(
+                        {
+                            "reachable": True,
+                            "display": active.get("display") or entry["display"],
+                            "workspace": active.get("workspace"),
+                            "cellview": active.get("cellview"),
+                            "staged_count": len(groups),
+                            "staged_updated_at": str(batch.get("updated_at") or ""),
+                            "_context": res,
+                        }
+                    )
+            except Exception:
+                pass
+            discovered.append(entry)
+        return discovered
+
+    def _select_vnext_slot(
+        self,
+        slot: str | None,
+        profile: str,
+        *,
+        workspace: str | None = None,
+        cellview: str | None = None,
+        probed: list[dict[str, Any]] | None = None,
+    ) -> str | None:
+        if slot:
+            return str(slot)
+        sessions = probed if probed is not None else self._probe_live_vnext_sessions(profile)
+        reachable = [s for s in sessions if s.get("reachable")]
+        if not reachable:
+            return str(sessions[0]["slot"]) if len(sessions) == 1 else None
+        if workspace:
+            norm_ws = str(workspace).replace("\\", "/").rstrip("/")
+            exact_ws = [
+                s
+                for s in reachable
+                if s.get("workspace")
+                and str(s["workspace"]).replace("\\", "/").rstrip("/") == norm_ws
+            ]
+            if exact_ws:
+                reachable = exact_ws
+        if cellview:
+            exact_cv = [s for s in reachable if s.get("cellview") == cellview]
+            if exact_cv:
+                reachable = exact_cv
+        # 1. Prefer the window where the user most recently staged annotations (Ctrl+Shift+A)
+        staged = [s for s in reachable if int(s.get("staged_count") or 0) > 0]
+        if staged:
+            staged.sort(key=lambda s: str(s.get("staged_updated_at") or ""), reverse=True)
+            return str(staged[0]["slot"])
+        # 2. Single reachable session
+        if len(reachable) == 1:
+            return str(reachable[0]["slot"])
+        # 3. Prefer a session with an open workspace, newest first
+        with_ws = [s for s in reachable if s.get("workspace")]
+        pool = with_ws or reachable
+        pool.sort(key=lambda s: str(s.get("started_at") or ""), reverse=True)
+        return str(pool[0]["slot"])
 
     def _execute_vnext_context(
         self,
@@ -1441,14 +1517,35 @@ class _AdsAdapterBase:
         except Exception:
             version = ""
 
-        selected_slot = self._select_vnext_slot(slot, profile)
+        probed = self._probe_live_vnext_sessions(profile)
+        live_sessions = [
+            {k: v for k, v in item.items() if k != "_context"} for item in probed
+        ]
+        selected_slot = self._select_vnext_slot(
+            slot,
+            profile,
+            workspace=request.payload.get("workspace"),
+            cellview=request.payload.get("cellview"),
+            probed=probed,
+        )
         if selected_slot is not None:
+            cached = next(
+                (item.get("_context") for item in probed if item.get("slot") == selected_slot and item.get("_context")),
+                None,
+            )
+            if isinstance(cached, dict):
+                data = dict(cached)
+                if version:
+                    data["version"] = version
+                data["live_sessions"] = live_sessions
+                return AdapterResult(status="passed", result=data)
             try:
                 resp = bridge_request("vnext_context", {}, selected_slot, profile, timeout=5.0)
                 if resp.get("ok") and isinstance(resp.get("result"), dict):
                     data = dict(resp["result"])
                     if version:
                         data["version"] = version
+                    data["live_sessions"] = live_sessions
                     return AdapterResult(status="passed", result=data)
             except Exception:
                 pass
@@ -1457,6 +1554,7 @@ class _AdsAdapterBase:
             result={
                 "version": version,
                 "active_session": None,
+                "live_sessions": live_sessions,
                 "fingerprints": {},
                 "staged_batch": None,
             },
@@ -1482,7 +1580,12 @@ class _AdsAdapterBase:
         patch_id = str(request.payload.get("patch_id") or f"vnext-{request.run_id[-12:]}")
 
         if mode == "live_patch":
-            selected_slot = self._select_vnext_slot(slot, profile)
+            selected_slot = self._select_vnext_slot(
+                slot,
+                profile,
+                workspace=request.payload.get("workspace"),
+                cellview=request.payload.get("cellview"),
+            )
             if not selected_slot:
                 raise RuntimeError("No live ADS GUI session is available for mode='live_patch'")
             args = {
