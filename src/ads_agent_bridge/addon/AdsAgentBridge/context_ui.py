@@ -198,9 +198,36 @@ class ContextUi:
                 }
             )
 
+        def _format_batch_clipboard(snap: dict) -> str:
+            groups = snap.get("groups") or []
+            if not groups:
+                return ""
+            parts = []
+            for g in groups:
+                sel = g.get("selection") or []
+                names = [str(s.get("id") or s.get("name") or s.get("type") or "") for s in sel[:6]]
+                sel_desc = ",".join(n for n in names if n) or "active design"
+                note = str(g.get("note") or "").strip()
+                parts.append(
+                    f"{g.get('label', 'Group')} ({g.get('cellview', '')} [{sel_desc}])"
+                    + (f": {note}" if note else "")
+                )
+            return (
+                f"[EDA Staged Batch {snap.get('batch_id', '')} | ADS]\n"
+                + "\n".join(f"- {p}" for p in parts)
+                + "\n(Call eda.context to inspect exact geometry & fingerprints.)"
+            )
+
         def _dispatch(note_text: str):
             _stage(note_text)
             self.staging.dispatch()
+            snap = self.staging.snapshot()
+            clip_text = _format_batch_clipboard(snap)
+            if clip_text:
+                with contextlib.suppress(Exception):
+                    app = QtWidgets.QApplication.instance()
+                    if app is not None and app.clipboard() is not None:
+                        app.clipboard().setText(clip_text)
 
         show_annotation_popover(
             group_label=self.staging.next_label(),
