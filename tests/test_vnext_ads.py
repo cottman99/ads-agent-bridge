@@ -205,3 +205,30 @@ def test_select_vnext_slot_prefers_staged_window_then_matching_workspace() -> No
     )
     assert adapter._select_vnext_slot("explicit_slot", "de", probed=probed) == "explicit_slot"
 
+
+def test_select_instance_respects_hpeesof_dir_on_fresh_zero_config_host(
+    tmp_path, monkeypatch
+) -> None:
+    from ads_agent_bridge.config import select_instance
+
+    # Fresh machine: empty ADS_AGENT_HOME with NO config.json at all
+    monkeypatch.setenv("ADS_AGENT_HOME", str(tmp_path / "fresh_home"))
+    ads2025 = tmp_path / "ADS2025_Update2"
+    (ads2025 / "bin").mkdir(parents=True)
+    (ads2025 / "bin" / "ads").write_text("", encoding="utf-8")
+    ads2027 = tmp_path / "ADS2027"
+    (ads2027 / "bin").mkdir(parents=True)
+    (ads2027 / "bin" / "ads").write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("HPEESOF_DIR", str(ads2025))
+    inst1 = select_instance()
+    assert inst1.year == 2025
+    assert inst1.product_version == "ADS 2025 Update 2"
+
+    # Switching HPEESOF_DIR switches the active instance deterministically
+    monkeypatch.setenv("HPEESOF_DIR", str(ads2027))
+    inst2 = select_instance()
+    assert inst2.year == 2027
+    assert inst2.product_version == "ADS 2027"
+
+
