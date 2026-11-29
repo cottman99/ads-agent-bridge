@@ -1623,7 +1623,24 @@ class _AdsAdapterBase:
 
             workspace = request.payload.get("workspace")
             if not workspace:
-                raise ValueError("ADS copy_solve requires a workspace path")
+                # Auto-infer open workspace from an unambiguous live ADS GUI session.
+                probed = self._probe_live_vnext_sessions(profile)
+                open_workspaces = sorted(
+                    {
+                        str(item["workspace"]).strip()
+                        for item in probed
+                        if item.get("reachable") and item.get("workspace")
+                    }
+                )
+                if len(open_workspaces) == 1:
+                    workspace = open_workspaces[0]
+                elif len(open_workspaces) > 1:
+                    raise ValueError(
+                        f"Multiple live ADS workspaces are open ({open_workspaces}); "
+                        "pass workspace explicitly for copy_solve."
+                    )
+                else:
+                    raise ValueError("ADS copy_solve requires a workspace path")
             source = Path(str(workspace)).expanduser().resolve()
             instance = select_instance(request.target.get("instance"))
             version = str(instance.product_version or instance.year)
