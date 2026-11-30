@@ -903,10 +903,13 @@ class RemoteStagingQueue:
     def delete_group(self, group_id):
         with self._lock:
             before = len(self._batch["groups"])
-            self._batch["groups"] = [
+            remaining = [
                 g for g in self._batch["groups"] if g.get("group_id") != group_id
             ]
-            removed = len(self._batch["groups"]) != before
+            for idx, grp in enumerate(remaining):
+                grp["label"] = f"{chr(ord('A') + idx)}组" if idx < 26 else f"G{idx + 1}组"
+            self._batch["groups"] = remaining
+            removed = len(remaining) != before
             if removed:
                 self._batch["updated_at"] = _utc_now()
             return removed, copy.deepcopy(self._batch)

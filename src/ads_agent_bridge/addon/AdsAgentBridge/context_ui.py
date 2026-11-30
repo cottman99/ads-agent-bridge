@@ -233,13 +233,26 @@ class ContextUi:
             _stage(note_text)
             self._dispatch_current_batch()
 
+        def _remove_group(group_id: str):
+            _removed, updated = self.staging.delete_group(group_id)
+            return list(updated.get("groups") or [])
+
+        snap = self.staging.snapshot()
+        current_groups = (
+            list(snap.get("groups") or [])
+            if snap.get("state") == "collecting"
+            else []
+        )
+
         show_annotation_popover(
             group_label=self.staging.next_label(),
             summary_text=summary_text,
-            staged_count=self.staging.count(),
+            staged_count=len(current_groups),
+            staged_groups=current_groups,
             on_stage=_stage,
             on_dispatch=_dispatch,
             on_clear=self.staging.clear,
+            on_remove_group=_remove_group,
         )
         return self.staging.snapshot()
 
