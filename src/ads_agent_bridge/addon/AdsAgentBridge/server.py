@@ -244,8 +244,9 @@ class _Runtime:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 result = self._dispatch(command, args)
             max_depth = (
-                8
-                if command.startswith("context_") or command in {"capabilities", "runtime_snapshot"}
+                10
+                if command.startswith(("context_", "vnext_"))
+                or command in {"capabilities", "runtime_snapshot"}
                 else 3
             )
             return {
@@ -335,7 +336,7 @@ class _Runtime:
         if command == "native.execute":
             return self._native_execute(args)
         if command == "vnext_context":
-            return self._vnext_context()
+            return self._vnext_context(args)
         if command == "vnext_staging_snapshot":
             return self.staging.snapshot()
         if command == "vnext_staging_upsert":
@@ -375,7 +376,12 @@ class _Runtime:
             )
         return design, workspace, cellview
 
-    def _vnext_context(self) -> dict[str, Any]:
+    def _vnext_context(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        dismissed = (args or {}).get("dismissed_origin_ids") or []
+        if isinstance(dismissed, list) and dismissed:
+            for gid in dismissed:
+                if gid:
+                    self.staging.delete_group(str(gid))
         design, workspace, cellview = self._vnext_active_design_info()
         fingerprints: dict[str, str] = {}
         active_session: dict[str, Any] = {

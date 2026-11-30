@@ -1517,6 +1517,7 @@ class _AdsAdapterBase:
         except Exception:
             version = ""
 
+        dismissed = list((request.payload or {}).get("dismissed_origin_ids") or [])
         probed = self._probe_live_vnext_sessions(profile)
         live_sessions = [
             {k: v for k, v in item.items() if k != "_context"} for item in probed
@@ -1529,9 +1530,17 @@ class _AdsAdapterBase:
             probed=probed,
         )
         if selected_slot is not None:
-            cached = next(
-                (item.get("_context") for item in probed if item.get("slot") == selected_slot and item.get("_context")),
-                None,
+            cached = (
+                None
+                if dismissed
+                else next(
+                    (
+                        item.get("_context")
+                        for item in probed
+                        if item.get("slot") == selected_slot and item.get("_context")
+                    ),
+                    None,
+                )
             )
             if isinstance(cached, dict):
                 data = dict(cached)
@@ -1540,7 +1549,8 @@ class _AdsAdapterBase:
                 data["live_sessions"] = live_sessions
                 return AdapterResult(status="passed", result=data)
             try:
-                resp = bridge_request("vnext_context", {}, selected_slot, profile, timeout=5.0)
+                ctx_args = {"dismissed_origin_ids": dismissed} if dismissed else {}
+                resp = bridge_request("vnext_context", ctx_args, selected_slot, profile, timeout=5.0)
                 if resp.get("ok") and isinstance(resp.get("result"), dict):
                     data = dict(resp["result"])
                     if version:
