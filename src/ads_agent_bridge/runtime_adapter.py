@@ -103,6 +103,7 @@ _OPERATIONS = {
     "session.shutdown": {"handler": "_execute_session_shutdown", "mutates": True},
     "session.launch": {"handler": "_execute_session_launch", "mutates": True},
     "vnext.context": {"handler": "_execute_vnext_context", "mutates": False},
+    "vnext.inspect": {"handler": "_execute_vnext_run", "mutates": False},
     "vnext.run": {"handler": "_execute_vnext_run", "mutates": True},
     "vnext.rollback": {"handler": "_execute_vnext_rollback", "mutates": True},
     "vnext.job_status": {"handler": "_execute_vnext_job_status", "mutates": False},
