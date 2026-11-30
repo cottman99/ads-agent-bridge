@@ -432,6 +432,193 @@ class AnnotationPopover(QtWidgets.QDialog):
         self.reject()
 
 
+def _discover_linux_desktop_ime_env(display: str) -> dict[str, str]:
+    """Inherit DBUS/IBus/XIM env from a desktop session on the same DISPLAY.
+
+    When ADS is launched via SSH/agent instead of from XFCE/GNOME, it often lacks
+    DBUS_SESSION_BUS_ADDRESS and GTK_IM_MODULE. Copying those variables from the
+    user's own desktop session on the same DISPLAY enables full Chinese IME inside
+    the GTK3 popover helper.
+    """
+    import os
+    from pathlib import Path
+
+    env = dict(os.environ)
+    env.setdefault("LANG", "en_US.UTF-8")
+    if not display:
+        return env
+    needed = ("DBUS_SESSION_BUS_ADDRESS", "GTK_IM_MODULE", "XMODIFIERS", "LC_ALL")
+    if all(env.get(k) for k in ("DBUS_SESSION_BUS_ADDRESS", "GTK_IM_MODULE")):
+        return env
+    uid = os.getuid() if hasattr(os, "getuid") else -1
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return env
+    candidates = ("xfce4-session", "gnome-session", "ibus-daemon", "plasmashell", "mate-session")
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if uid >= 0 and entry.stat().st_uid != uid:
+                continue
+            comm = (entry / "comm").read_text(encoding="utf-8", errors="ignore").strip()
+            if not any(c in comm for c in candidates):
+                continue
+            raw_env = (entry / "environ").read_bytes().split(b"\x00")
+            parsed: dict[str, str] = {}
+            for item in raw_env:
+                if b"=" in item:
+                    k, v = item.split(b"=", 1)
+                    parsed[k.decode("utf-8", "ignore")] = v.decode("utf-8", "ignore")
+            if parsed.get("DISPLAY") != display:
+                continue
+            for key in needed:
+                if not env.get(key) and parsed.get(key):
+                    env[key] = parsed[key]
+            if env.get("DBUS_SESSION_BUS_ADDRESS") and env.get("GTK_IM_MODULE"):
+                break
+        except OSError:
+            continue
+    return env
+
+
+_GTK_WORKER = None
+
+
+def _get_linux_gtk_worker():
+    """Return a pre-warmed `/usr/bin/python3` GTK3 popover worker on Linux, or None."""
+    import json
+    import os
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    global _GTK_WORKER
+    if not sys.platform.startswith("linux"):
+        return None
+    if os.environ.get("ADS_AGENT_FORCE_QT_POPOVER") == "1":
+        return None
+    if _GTK_WORKER is not None and _GTK_WORKER.poll() is None:
+        return _GTK_WORKER
+
+    helper = Path(__file__).resolve().with_name("linux_gtk_popover.py")
+    if not helper.is_file():
+        return None
+    sys_py = "/usr/bin/python3" if Path("/usr/bin/python3").is_file() else shutil.which("python3")
+    if not sys_py:
+        return None
+
+    env = _discover_linux_desktop_ime_env(os.environ.get("DISPLAY", ""))
+    # Strip ADS's bundled LD_LIBRARY_PATH / PYTHONHOME so system GTK3 loads cleanly.
+    for var in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
+        env.pop(var, None)
+    try:
+        proc = subprocess.Popen(
+            [sys_py, "-u", str(helper)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        ready_line = proc.stdout.readline()
+        if not ready_line:
+            proc.kill()
+            return None
+        ready = json.loads(ready_line)
+        if not ready.get("ready"):
+            proc.kill()
+            return None
+        _GTK_WORKER = proc
+        return proc
+    except Exception:
+        return None
+
+
+def _run_linux_gtk_popover(
+    *,
+    group_label: str,
+    summary_text: str,
+    staged_groups,
+    on_stage,
+    on_clear=None,
+    on_remove_group=None,
+) -> int | None:
+    import json
+    import threading
+    import time
+
+    proc = _get_linux_gtk_worker()
+    if proc is None or proc.stdin is None or proc.stdout is None:
+        return None
+
+    cursor = None
+    try:
+        pos = QtGui.QCursor.pos()
+        cursor = [int(pos.x()), int(pos.y())]
+    except Exception:
+        pass
+
+    payload = {
+        "group_label": group_label,
+        "summary_text": summary_text,
+        "staged_groups": list(staged_groups or []),
+        "can_clear": on_clear is not None,
+        "cursor": cursor,
+    }
+    try:
+        proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+    except Exception:
+        global _GTK_WORKER
+        _GTK_WORKER = None
+        return None
+
+    box: dict[str, object] = {}
+
+    def _read() -> None:
+        try:
+            line = proc.stdout.readline()
+            box["line"] = line
+        except Exception as exc:
+            box["error"] = exc
+
+    t = threading.Thread(target=_read, daemon=True)
+    t.start()
+    app = QtWidgets.QApplication.instance()
+    while t.is_alive():
+        if app is not None:
+            app.processEvents()
+        time.sleep(0.015)
+
+    line = box.get("line")
+    if not isinstance(line, str) or not line.strip():
+        _GTK_WORKER = None
+        return None
+    try:
+        resp = json.loads(line)
+    except Exception:
+        return None
+
+    for gid in resp.get("removed_ids") or []:
+        if on_remove_group is not None and gid:
+            on_remove_group(str(gid))
+
+    action = resp.get("action")
+    if action == "stage":
+        on_stage(str(resp.get("note") or "").strip())
+        return 1
+    if action == "clear":
+        if on_clear is not None:
+            on_clear()
+        return 0
+    return 0
+
+
 def show_annotation_popover(
     *,
     group_label: str,
@@ -444,6 +631,17 @@ def show_annotation_popover(
     on_remove_group=None,
     parent=None,
 ) -> int:
+    gtk_result = _run_linux_gtk_popover(
+        group_label=group_label,
+        summary_text=summary_text,
+        staged_groups=staged_groups,
+        on_stage=on_stage,
+        on_clear=on_clear,
+        on_remove_group=on_remove_group,
+    )
+    if gtk_result is not None:
+        return gtk_result
+
     dialog = AnnotationPopover(
         group_label=group_label,
         summary_text=summary_text,

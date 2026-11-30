@@ -95,6 +95,14 @@ class ContextUi:
 
         return wrapped
 
+    def _copy_text(self, text: str) -> None:
+        application = QtWidgets.QApplication.instance()
+        if application is None:
+            return
+        clipboard = application.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+
     def _copy(self, envelope):
         text = envelope.get("eda_context_ref", envelope["context_ref"])["text"]
         application = QtWidgets.QApplication.instance()
@@ -241,11 +249,7 @@ class ContextUi:
             return list(updated.get("groups") or [])
 
         snap = self.staging.snapshot()
-        current_groups = (
-            list(snap.get("groups") or [])
-            if snap.get("state") == "collecting"
-            else []
-        )
+        current_groups = list(snap.get("groups") or [])
 
         show_annotation_popover(
             group_label=self.staging.next_label(),
