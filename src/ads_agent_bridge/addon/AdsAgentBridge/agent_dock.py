@@ -90,6 +90,7 @@ class AgentDockWidget(QtWidgets.QDockWidget):
         self,
         *,
         staging,
+        on_capture_selection=None,
         on_dispatch=None,
         on_clear=None,
         on_delete_group=None,
@@ -99,9 +100,10 @@ class AgentDockWidget(QtWidgets.QDockWidget):
         super().__init__(DOCK_TITLE, parent)
         self.setObjectName(DOCK_OBJECT_NAME)
         self.setAllowedAreas(_dock_area("RightDockWidgetArea") | _dock_area("LeftDockWidgetArea"))
-        self.setMinimumWidth(250)
+        self.setMinimumWidth(260)
 
         self._staging = staging
+        self._on_capture_selection = on_capture_selection
         self._on_dispatch = on_dispatch
         self._on_clear = on_clear
         self._on_delete_group = on_delete_group
@@ -147,6 +149,16 @@ class AgentDockWidget(QtWidgets.QDockWidget):
         self._dispatch_btn.clicked.connect(self._handle_dispatch)
         hdr.addWidget(self._dispatch_btn, 0)
         outer.addLayout(hdr)
+
+        # Quick capture row: 1-click capture of current ADS selection without needing any hotkey
+        cap_btn = QtWidgets.QPushButton("+ 记入当前选中器件")
+        cap_btn.setStyleSheet(
+            "QPushButton { padding: 5px 10px; border-radius: 5px; border: 1px dashed #60a5fa; "
+            "background: #eff6ff; color: #1d4ed8; font-size: 11.5px; font-weight: bold; }"
+            "QPushButton:hover { background: #dbeafe; }"
+        )
+        cap_btn.clicked.connect(self._handle_capture)
+        outer.addWidget(cap_btn)
 
         # Scrollable stacked card list
         scroll = QtWidgets.QScrollArea(root)
@@ -347,7 +359,7 @@ class AgentDockWidget(QtWidgets.QDockWidget):
 
         if not groups and not history:
             empty = QtWidgets.QLabel(
-                "在画布中选中器件后按 Ctrl+Shift+A\n即可在此查看未提交 / 已提交与执行结果卡片。"
+                "在画布中选中器件后，右键选择「Annotate Selection」\n或点击上方「+ 记入当前选中器件」即可建立卡片。"
             )
             empty.setWordWrap(True)
             empty.setAlignment(_alignment("AlignCenter"))
@@ -355,6 +367,10 @@ class AgentDockWidget(QtWidgets.QDockWidget):
             self._cards_layout.addWidget(empty)
 
         self._cards_layout.addStretch(1)
+
+    def _handle_capture(self) -> None:
+        if self._on_capture_selection is not None:
+            self._on_capture_selection()
 
     def _handle_dispatch(self) -> None:
         if self._on_dispatch is not None:
@@ -377,6 +393,7 @@ def attach_agent_dock(
     main_window,
     *,
     staging,
+    on_capture_selection=None,
     on_dispatch=None,
     on_clear=None,
     on_delete_group=None,
@@ -393,6 +410,7 @@ def attach_agent_dock(
 
     dock = AgentDockWidget(
         staging=staging,
+        on_capture_selection=on_capture_selection,
         on_dispatch=on_dispatch,
         on_clear=on_clear,
         on_delete_group=on_delete_group,

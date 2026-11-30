@@ -15,7 +15,7 @@ except ImportError:
 
 MENU_NAME = "ADS Context"
 ACTION_NAME = "Copy ADS Context"
-ANNOTATE_ACTION_NAME = "Annotate Selection (vNext)"
+ANNOTATE_ACTION_NAME = "Annotate Selection (EDA Agent)"
 PANEL_ACTION_NAME = "Show EDA Agent Panel"
 DE_POPUP_CALLBACK = "AdsAgentBridge.Context.DesignPopup"
 DE_MAIN_POPUP_CALLBACK = "AdsAgentBridge.Context.WorkspacePopup"
@@ -212,6 +212,16 @@ class ContextUi:
         self.staging.dispatch()
         self._copy_batch_summary()
 
+    def _capture_active_window_for_dock(self):
+        """Triggered by the right-dock '+ 记入当前选区' button."""
+        win = None
+        if self._de_app_module is not None:
+            with contextlib.suppress(Exception):
+                win = _safe_call(self._de_app_module, "current_window")
+        if win is not None:
+            return self._annotate_de_window(None, win)
+        return None
+
     def _ensure_agent_dock(self, window=None):
         if self.staging is None:
             return None
@@ -225,6 +235,7 @@ class ContextUi:
         dock = attach_agent_dock(
             mw,
             staging=self.staging,
+            on_capture_selection=self._guard(self._capture_active_window_for_dock),
             on_dispatch=self._guard(self._dispatch_current_batch),
             on_clear=self._guard(self.staging.clear),
             on_delete_group=self._guard(self.staging.delete_group),
@@ -322,15 +333,16 @@ class ContextUi:
         return window_type in supported
 
     def _replace_native_action(self, menu):
-        for name in (ANNOTATE_ACTION_NAME, PANEL_ACTION_NAME, ACTION_NAME):
+        for name in (ANNOTATE_ACTION_NAME, "Annotate Selection (vNext)", PANEL_ACTION_NAME, ACTION_NAME):
             existing = _safe_call(menu, "find_action", name)
             if existing is not None:
                 _safe_call(menu, "remove_action", existing)
         if self.staging is not None:
+            # Intentionally do NOT hardcode a default shortcut: users can trigger via
+            # right-click immediately or bind any custom key in ADS Options -> Hot Key/Toolbar Configuration.
             annotate_action = self._de_app_module.Action(
                 ANNOTATE_ACTION_NAME, self._guard(self._annotate_de_window), None
             )
-            _safe_call(annotate_action, "set_shortcut", "Ctrl+Shift+A")
             menu.add_action(annotate_action)
             panel_action = self._de_app_module.Action(
                 PANEL_ACTION_NAME, self._guard(self._show_panel_action), None
