@@ -450,67 +450,44 @@ class _Runtime:
         max_out = int(args.get("max_output_bytes") or 1048576)
         started = time.monotonic()
 
-        if hasattr(self.staging, "record_execution"):
-            self.staging.record_execution(
-                patch_id,
-                status="running",
-                summary=summary,
-                cellview=cellview or "",
-                groups=context["groups"],
-            )
-
-        try:
-            if design is not None and tx_type is not None:
-                with tx_type(design, f"EDA vNext {patch_id}") as tx:
-                    program_result = execute_python(
-                        program, api, context, max_output_bytes=max_out
-                    )
-                    tx.commit()
-            else:
-                program_result = execute_python(program, api, context, max_output_bytes=max_out)
-
-            post_fp = compute_cellview_fingerprint(design) if design is not None else None
-            # Empirical ADS 2026 U2.1 finding: design.undo() does not reliably revert
-            # instance parameter edits inside arbitrary Python scripts, whereas
-            # design.revert_design() restores exact pre-patch state in <1 ms.
-            can_revert = bool(
-                design is not None and callable(getattr(design, "revert_design", None))
-            )
-            rollback_mode = "revert_unsaved" if can_revert else "none"
-
-            validation_result = None
-            if isinstance(validate_code, str) and validate_code.strip():
-                val_program = {"language": "python", "source": validate_code}
-                validation_result = execute_python(
-                    val_program, api, context, entrypoint="validate", max_output_bytes=max_out
+        if design is not None and tx_type is not None:
+            with tx_type(design, f"EDA vNext {patch_id}") as tx:
+                program_result = execute_python(
+                    program, api, context, max_output_bytes=max_out
                 )
-                if validation_result.get("status") != "passed":
-                    if can_revert:
-                        with contextlib.suppress(Exception):
-                            design.revert_design()
-                    raise ExecutionError(
-                        "validation_failed",
-                        "ADS vNext live validation did not pass",
-                        phase="validation",
-                        evidence={
-                            "program_result": program_result,
-                            "validation_result": validation_result,
-                            "auto_reverted": can_revert,
-                        },
-                    )
-        except Exception as exc:
-            if hasattr(self.staging, "record_execution"):
-                self.staging.record_execution(
-                    patch_id,
-                    status="failed",
-                    summary=summary,
-                    cellview=cellview or "",
-                    elapsed_ms=round((time.monotonic() - started) * 1000, 3),
-                    error=str(exc),
-                    rollback_ready=False,
-                    groups=context["groups"],
+                tx.commit()
+        else:
+            program_result = execute_python(program, api, context, max_output_bytes=max_out)
+
+        post_fp = compute_cellview_fingerprint(design) if design is not None else None
+        # Empirical ADS 2026 U2.1 finding: design.undo() does not reliably revert
+        # instance parameter edits inside arbitrary Python scripts, whereas
+        # design.revert_design() restores exact pre-patch state in <1 ms.
+        can_revert = bool(
+            design is not None and callable(getattr(design, "revert_design", None))
+        )
+        rollback_mode = "revert_unsaved" if can_revert else "none"
+
+        validation_result = None
+        if isinstance(validate_code, str) and validate_code.strip():
+            val_program = {"language": "python", "source": validate_code}
+            validation_result = execute_python(
+                val_program, api, context, entrypoint="validate", max_output_bytes=max_out
+            )
+            if validation_result.get("status") != "passed":
+                if can_revert:
+                    with contextlib.suppress(Exception):
+                        design.revert_design()
+                raise ExecutionError(
+                    "validation_failed",
+                    "ADS vNext live validation did not pass",
+                    phase="validation",
+                    evidence={
+                        "program_result": program_result,
+                        "validation_result": validation_result,
+                        "auto_reverted": can_revert,
+                    },
                 )
-            raise
 
         if design is not None and rollback_mode != "none":
             self._vnext_patch_journal[patch_id] = {
@@ -522,16 +499,6 @@ class _Runtime:
             }
 
         elapsed_ms = round((time.monotonic() - started) * 1000, 3)
-        if hasattr(self.staging, "record_execution"):
-            self.staging.record_execution(
-                patch_id,
-                status="succeeded",
-                summary=summary,
-                cellview=cellview or "",
-                elapsed_ms=elapsed_ms,
-                rollback_ready=rollback_mode != "none",
-                groups=context["groups"],
-            )
         return {
             "state": "passed",
             "patch_id": patch_id,
@@ -582,8 +549,6 @@ class _Runtime:
         after_fp = compute_cellview_fingerprint(design)
         restored = bool(record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"])
         del self._vnext_patch_journal[patch_id]
-        if hasattr(self.staging, "mark_reverted"):
-            self.staging.mark_reverted(patch_id, elapsed_ms=elapsed_ms)
         return {
             "rolled_back": True,
             "patch_id": patch_id,

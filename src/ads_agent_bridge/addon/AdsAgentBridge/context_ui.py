@@ -16,7 +16,6 @@ except ImportError:
 MENU_NAME = "ADS Context"
 ACTION_NAME = "Copy ADS Context"
 ANNOTATE_ACTION_NAME = "Annotate Selection (EDA Agent)"
-PANEL_ACTION_NAME = "Show EDA Agent Panel"
 DE_POPUP_CALLBACK = "AdsAgentBridge.Context.DesignPopup"
 DE_MAIN_POPUP_CALLBACK = "AdsAgentBridge.Context.WorkspacePopup"
 QT_MENU_OBJECT_NAME = "AdsAgentBridge.Context.Menu"
@@ -34,11 +33,10 @@ def _safe_call(value, name, *args):
 class ContextUi:
     """Own callback registrations and menu objects for one ADS profile."""
 
-    def __init__(self, profile, registry, staging=None, rollback_handler=None):
+    def __init__(self, profile, registry, staging=None):
         self.profile = profile
         self.registry = registry
         self.staging = staging
-        self._rollback_handler = rollback_handler
         self._de_app = None
         self._de_module = None
         self._de_app_module = None
@@ -46,7 +44,6 @@ class ContextUi:
         self._dds_app = None
         self._dds_callbacks = []
         self._de_menus = []
-        self._docks = []
         self._last_error = None
         self._surfaces = {}
 
@@ -146,34 +143,8 @@ class ContextUi:
 
     def _stop_de(self):
         self._remove_de_callbacks()
-        for dock in list(self._docks):
-            with contextlib.suppress(Exception):
-                dock.detach_listener()
-                dock.close()
-        self._docks = []
         self._de_menus = []
         self._de_app = None
-
-    def _active_qt_main_window(self, window=None):
-        with contextlib.suppress(Exception):
-            if window is not None and self._de_app_module is not None:
-                getter = getattr(self._de_app_module, "get_pyside_main_window", None)
-                if callable(getter):
-                    mw = getter(window)
-                    if isinstance(mw, QtWidgets.QMainWindow):
-                        return mw
-        app = QtWidgets.QApplication.instance()
-        if app is None:
-            return None
-        active = app.activeWindow()
-        if isinstance(active, QtWidgets.QMainWindow):
-            return active
-        for top in app.topLevelWidgets():
-            if isinstance(top, QtWidgets.QMainWindow) and top.isVisible():
-                title = top.windowTitle() or ""
-                if "(Schematic)" in title or "(Layout)" in title:
-                    return top
-        return None
 
     def _format_batch_clipboard(self, snap: dict) -> str:
         groups = snap.get("groups") or []
@@ -195,61 +166,16 @@ class ContextUi:
             + "\n(Call eda.context to inspect exact geometry & fingerprints.)"
         )
 
-    def _copy_batch_summary(self) -> None:
-        if self.staging is None:
+    def _dispatch_current_batch(self) -> None:
+        if self.staging is None or self.staging.count() <= 0:
             return
-        snap = self.staging.snapshot()
-        clip_text = self._format_batch_clipboard(snap)
+        self.staging.dispatch()
+        clip_text = self._format_batch_clipboard(self.staging.snapshot())
         if clip_text:
             with contextlib.suppress(Exception):
                 app = QtWidgets.QApplication.instance()
                 if app is not None and app.clipboard() is not None:
                     app.clipboard().setText(clip_text)
-
-    def _dispatch_current_batch(self) -> None:
-        if self.staging is None or self.staging.count() <= 0:
-            return
-        self.staging.dispatch()
-        self._copy_batch_summary()
-
-    def _capture_active_window_for_dock(self):
-        """Triggered by the right-dock '+ 记入当前选区' button."""
-        win = None
-        if self._de_app_module is not None:
-            with contextlib.suppress(Exception):
-                win = _safe_call(self._de_app_module, "current_window")
-        if win is not None:
-            return self._annotate_de_window(None, win)
-        return None
-
-    def _ensure_agent_dock(self, window=None):
-        if self.staging is None:
-            return None
-        mw = self._active_qt_main_window(window)
-        if mw is None:
-            return None
-        try:
-            from .agent_dock import attach_agent_dock
-        except ImportError:
-            from agent_dock import attach_agent_dock
-        dock = attach_agent_dock(
-            mw,
-            staging=self.staging,
-            on_capture_selection=self._guard(self._capture_active_window_for_dock),
-            on_dispatch=self._guard(self._dispatch_current_batch),
-            on_clear=self._guard(self.staging.clear),
-            on_delete_group=self._guard(self.staging.delete_group),
-            on_rollback=(
-                self._guard(self._rollback_handler) if self._rollback_handler is not None else None
-            ),
-        )
-        if dock is not None and dock not in self._docks:
-            self._docks.append(dock)
-        return dock
-
-    def _show_panel_action(self, action, window):
-        del action
-        return self._ensure_agent_dock(window)
 
     def _design_from_window(self, window):
         design = self._de_app_module.get_design_in_uu_from_window(window)
@@ -302,7 +228,6 @@ class ContextUi:
                     "note": note_text,
                 }
             )
-            self._ensure_agent_dock(window)
 
         def _dispatch(note_text: str):
             _stage(note_text)
@@ -333,21 +258,17 @@ class ContextUi:
         return window_type in supported
 
     def _replace_native_action(self, menu):
-        for name in (ANNOTATE_ACTION_NAME, "Annotate Selection (vNext)", PANEL_ACTION_NAME, ACTION_NAME):
+        for name in (ANNOTATE_ACTION_NAME, "Annotate Selection (vNext)", "Show EDA Agent Panel", ACTION_NAME):
             existing = _safe_call(menu, "find_action", name)
             if existing is not None:
                 _safe_call(menu, "remove_action", existing)
         if self.staging is not None:
-            # Intentionally do NOT hardcode a default shortcut: users can trigger via
-            # right-click immediately or bind any custom key in ADS Options -> Hot Key/Toolbar Configuration.
+            # Intentionally do NOT hardcode a default shortcut: users trigger via
+            # right-click immediately or bind any custom key in ADS Hot Key Configuration.
             annotate_action = self._de_app_module.Action(
                 ANNOTATE_ACTION_NAME, self._guard(self._annotate_de_window), None
             )
             menu.add_action(annotate_action)
-            panel_action = self._de_app_module.Action(
-                PANEL_ACTION_NAME, self._guard(self._show_panel_action), None
-            )
-            menu.add_action(panel_action)
         action = self._de_app_module.Action(ACTION_NAME, self._guard(self._de_action), None)
         menu.add_action(action)
 
