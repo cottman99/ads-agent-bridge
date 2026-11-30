@@ -839,8 +839,7 @@ class RemoteStagingQueue:
 
     def next_label(self):
         with self._lock:
-            idx = len(self._batch["groups"])
-            return f"{chr(ord('A') + idx)}组" if 0 <= idx < 26 else f"G{idx + 1}组"
+            return f"#{len(self._batch['groups']) + 1}"
 
     def count(self):
         with self._lock:
@@ -860,11 +859,7 @@ class RemoteStagingQueue:
             label = str(data.get("label") or "").strip() or (
                 groups[idx]["label"]
                 if idx is not None
-                else (
-                    f"{chr(ord('A') + len(groups))}组"
-                    if len(groups) < 26
-                    else f"G{len(groups) + 1}组"
-                )
+                else f"#{len(groups) + 1}"
             )
             record = {
                 "group_id": group_id,
@@ -907,7 +902,7 @@ class RemoteStagingQueue:
                 g for g in self._batch["groups"] if g.get("group_id") != group_id
             ]
             for idx, grp in enumerate(remaining):
-                grp["label"] = f"{chr(ord('A') + idx)}组" if idx < 26 else f"G{idx + 1}组"
+                grp["label"] = f"#{idx + 1}"
             self._batch["groups"] = remaining
             removed = len(remaining) != before
             if removed:

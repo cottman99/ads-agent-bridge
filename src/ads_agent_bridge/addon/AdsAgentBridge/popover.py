@@ -329,7 +329,7 @@ class AnnotationPopover(QtWidgets.QDialog):
         cancel_btn = QtWidgets.QPushButton("ESC 取消")
         cancel_btn.setProperty("class", "ak-btn")
         cancel_btn.clicked.connect(self.reject)
-        stage_btn = QtWidgets.QPushButton("ENTER 暂存本组")
+        stage_btn = QtWidgets.QPushButton("ENTER 暂存本条")
         stage_btn.setObjectName("btn-stage")
         stage_btn.setProperty("class", "ak-btn")
         stage_btn.clicked.connect(self._handle_stage)
@@ -384,19 +384,17 @@ class AnnotationPopover(QtWidgets.QDialog):
                 rh.addWidget(xbtn, 0)
             self._rows_layout.addWidget(row)
 
-        next_label = initial_label or (
-            f"{chr(ord('A') + staged_n)}组" if 0 <= staged_n < 26 else f"G{staged_n + 1}组"
-        )
+        next_label = initial_label or f"#{staged_n + 1}"
         self._grp_badge.setText(next_label)
         self.setWindowTitle(f"EDA BRIDGE // {next_label}")
         self._staged_tag.setText(f"{staged_n:02d} STAGED")
         self._staged_hd.setText(
-            f"STAGED QUEUE // 已暂存 {staged_n:02d} 组（将随本组一同提交）"
+            f"STAGED QUEUE // 已暂存 {staged_n:02d} 条（将随当前一并提交）"
         )
         self._staged_panel.setVisible(len(self._groups) > 0)
         self._clear_btn.setVisible(self._on_clear is not None and staged_n > 0)
         self._dispatch_btn.setText(
-            f"CTRL+ENTER 提交全部 ({staged_n + 1}组)" if staged_n > 0 else "CTRL+ENTER 直接提交"
+            f"CTRL+ENTER 提交全部 ({staged_n + 1}条)" if staged_n > 0 else "CTRL+ENTER 直接提交"
         )
         self.adjustSize()
 

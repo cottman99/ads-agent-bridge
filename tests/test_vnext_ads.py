@@ -125,8 +125,8 @@ def test_remote_staging_queue_multi_group_flow() -> None:
             "note": "间距不变",
         }
     )
-    assert g1["group"]["label"] == "A组"
-    assert g2["group"]["label"] == "B组"
+    assert g1["group"]["label"] == "#1"
+    assert g2["group"]["label"] == "#2"
     dispatched = q.dispatch(global_note="保持 50 Ohm 匹配")
     assert dispatched["state"] == "dispatched"
     assert len(dispatched["groups"]) == 2
