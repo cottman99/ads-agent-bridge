@@ -1589,7 +1589,7 @@ class _AdsAdapterBase:
         summary = str(request.payload.get("summary") or request.purpose)
         patch_id = str(request.payload.get("patch_id") or f"vnext-{request.run_id[-12:]}")
 
-        if mode == "live_patch":
+        if mode in {"inspect", "live_patch"}:
             selected_slot = self._select_vnext_slot(
                 slot,
                 profile,
@@ -1597,8 +1597,9 @@ class _AdsAdapterBase:
                 cellview=request.payload.get("cellview"),
             )
             if not selected_slot:
-                raise RuntimeError("No live ADS GUI session is available for mode='live_patch'")
+                raise RuntimeError(f"No live ADS GUI session is available for mode={mode!r}")
             args = {
+                "mode": mode,
                 "code": code,
                 "validate_code": validate_code,
                 "summary": summary,
@@ -1606,6 +1607,7 @@ class _AdsAdapterBase:
                 "staged_batch": request.payload.get("staged_batch"),
                 "workspace": request.payload.get("workspace"),
                 "cellview": request.payload.get("cellview"),
+                "cellviews": request.payload.get("cellviews"),
                 "purpose": request.purpose,
                 "admission": context.admission,
             }
@@ -1622,7 +1624,7 @@ class _AdsAdapterBase:
                 failure = resp.get("failure") or {}
                 raise ExecutionError(
                     failure.get("code", "execution_failed"),
-                    str(resp.get("error") or "ADS vNext live_patch failed"),
+                    str(resp.get("error") or f"ADS vNext {mode} failed"),
                     phase=failure.get("phase", "execution"),
                     evidence=failure.get("evidence"),
                 )

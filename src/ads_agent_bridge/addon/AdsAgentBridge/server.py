@@ -376,13 +376,70 @@ class _Runtime:
             )
         return design, workspace, cellview
 
+    def _vnext_open_designs_map(self, extra_cellviews: list[str] | None = None) -> dict[str, Any]:
+        """Collect {cellview: design} across open GUI windows and read-only cellviews without switching focus."""
+        designs: dict[str, Any] = {}
+        active_design, _, active_cv = self._vnext_active_design_info()
+        if active_design is not None and active_cv:
+            designs[active_cv] = active_design
+        de_app = self.namespace.get("de_app")
+        if de_app is not None:
+            find_by_type = getattr(de_app, "find_windows_by_type", None)
+            design_from_win = getattr(de_app, "get_design_in_uu_from_window", None)
+            window_types = getattr(de_app, "WindowType", None)
+            if callable(find_by_type) and callable(design_from_win) and window_types is not None:
+                for attr in ("LAYOUT_WINDOW", "SCHEMATIC_WINDOW", "SYMBOL_WINDOW"):
+                    wt = getattr(window_types, attr, None)
+                    if wt is None:
+                        continue
+                    try:
+                        for win in find_by_type(wt) or ():
+                            d = design_from_win(win)
+                            if d is not None:
+                                cv = ":".join(
+                                    str(getattr(d, k, "") or "")
+                                    for k in ("lib_name", "cell_name", "view_name")
+                                )
+                                if cv and cv not in designs:
+                                    designs[cv] = d
+                    except Exception:
+                        continue
+        want = [str(cv).strip() for cv in (extra_cellviews or ()) if str(cv).strip()]
+        if want:
+            db_uu = None
+            try:
+                from keysight.ads.de import db_uu as _db_uu
+
+                db_uu = _db_uu
+            except Exception:
+                db_uu = None
+            if db_uu is not None and hasattr(db_uu, "open_design") and hasattr(db_uu, "DesignMode"):
+                for cv in want:
+                    if cv in designs:
+                        continue
+                    try:
+                        designs[cv] = db_uu.open_design(cv, db_uu.DesignMode.READ_ONLY)
+                    except Exception:
+                        continue
+        return designs
+
     def _vnext_context(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
         dismissed = (args or {}).get("dismissed_origin_ids") or []
         if isinstance(dismissed, list) and dismissed:
-            for gid in dismissed:
-                if gid:
-                    self.staging.delete_group(str(gid))
+            if hasattr(self.staging, "delete_groups"):
+                self.staging.delete_groups([str(gid) for gid in dismissed if gid])
+            else:
+                for gid in dismissed:
+                    if gid:
+                        self.staging.delete_group(str(gid))
         design, workspace, cellview = self._vnext_active_design_info()
+        snap = self.staging.snapshot()
+        staged_cvs = [
+            str(g.get("cellview") or "").strip()
+            for g in (snap.get("groups") or [])
+            if (g.get("eda") or "ads") == "ads" and g.get("cellview")
+        ]
+        designs_map = self._vnext_open_designs_map(staged_cvs)
         fingerprints: dict[str, str] = {}
         active_session: dict[str, Any] = {
             "profile": self.profile,
@@ -392,7 +449,15 @@ class _Runtime:
             "workspace": workspace,
             "cellview": cellview,
         }
-        if design is not None and cellview:
+        for cv, d in designs_map.items():
+            try:
+                fp = compute_cellview_fingerprint(d)
+                fingerprints[f"{workspace or ''}|{cv}"] = fp
+                if cv == cellview:
+                    active_session["cellview_fingerprint"] = fp
+            except Exception:
+                continue
+        if design is not None and cellview and f"{workspace or ''}|{cellview}" not in fingerprints:
             fp = compute_cellview_fingerprint(design)
             fingerprints[f"{workspace or ''}|{cellview}"] = fp
             active_session["cellview_fingerprint"] = fp
@@ -400,16 +465,21 @@ class _Runtime:
             "version": os.environ.get("HPEESOF_DIR", ""),
             "active_session": active_session,
             "fingerprints": fingerprints,
-            "staged_batch": self.staging.snapshot(),
+            "staged_batch": snap,
         }
 
     def _vnext_live_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        mode = str(args.get("mode") or "live_patch").strip() or "live_patch"
+        if mode not in {"inspect", "live_patch"}:
+            raise ValueError(f"Unsupported ADS vnext_live_run mode: {mode!r}")
+        is_inspect = mode == "inspect"
         code = _required_text(args, "code")
-        summary = str(args.get("summary") or "vNext live patch")[:240]
+        summary = str(args.get("summary") or ("vNext inspect" if is_inspect else "vNext live patch"))[:240]
         patch_id = str(args.get("patch_id") or f"vnext-{int(time.time() * 1000)}")[:80]
         validate_code = args.get("validate_code")
         expected_cellview = str(args.get("cellview") or "").strip() or None
         expected_workspace = str(args.get("workspace") or "").strip() or None
+        extra_cellviews = list(args.get("cellviews") or [])
 
         design, workspace, cellview = self._vnext_active_design_info()
         if self.profile == "de":
@@ -418,10 +488,21 @@ class _Runtime:
                     "target_changed",
                     f"Active workspace mismatch: expected {expected_workspace}, got {workspace}",
                 )
-            if expected_cellview:
+            if expected_cellview and not is_inspect:
                 design, cellview = self._resolve_live_design(expected_cellview, activate=True)
 
-        pre_fp = compute_cellview_fingerprint(design) if design is not None else None
+        staged_batch = args.get("staged_batch") or self.staging.snapshot()
+        group_cvs = [
+            str(g.get("cellview") or "").strip()
+            for g in ((staged_batch or {}).get("groups") or [])
+            if (g.get("eda") or "ads") == "ads" and g.get("cellview")
+        ]
+        designs_map = self._vnext_open_designs_map([*extra_cellviews, *group_cvs])
+        if expected_cellview and expected_cellview in designs_map:
+            design = designs_map[expected_cellview]
+            cellview = expected_cellview
+
+        pre_fp = compute_cellview_fingerprint(design) if (not is_inspect and design is not None) else None
         de = self.namespace.get("de")
         api = SimpleNamespace(
             **{
@@ -436,18 +517,20 @@ class _Runtime:
                 from keysight.ads.de import db_uu
 
                 api.db = db_uu
-                tx_type = getattr(db_uu, "Transaction", None)
+                if not is_inspect:
+                    tx_type = getattr(db_uu, "Transaction", None)
             except Exception:
-                tx_type = getattr(getattr(de, "db", None), "Transaction", None)
+                if not is_inspect:
+                    tx_type = getattr(getattr(de, "db", None), "Transaction", None)
 
-        staged_batch = args.get("staged_batch") or self.staging.snapshot()
         context = {
             "workspace": workspace,
             "cellview": cellview,
             "design": design,
+            "designs": designs_map,
             "staged_batch": staged_batch,
             "groups": list((staged_batch or {}).get("groups") or []),
-            "mode": "live_patch",
+            "mode": mode,
             "summary": summary,
             "patch_id": patch_id,
         }
@@ -456,7 +539,7 @@ class _Runtime:
         max_out = int(args.get("max_output_bytes") or 1048576)
         started = time.monotonic()
 
-        if design is not None and tx_type is not None:
+        if not is_inspect and design is not None and tx_type is not None:
             with tx_type(design, f"EDA vNext {patch_id}") as tx:
                 program_result = execute_python(
                     program, api, context, max_output_bytes=max_out
@@ -465,12 +548,9 @@ class _Runtime:
         else:
             program_result = execute_python(program, api, context, max_output_bytes=max_out)
 
-        post_fp = compute_cellview_fingerprint(design) if design is not None else None
-        # Empirical ADS 2026 U2.1 finding: design.undo() does not reliably revert
-        # instance parameter edits inside arbitrary Python scripts, whereas
-        # design.revert_design() restores exact pre-patch state in <1 ms.
+        post_fp = compute_cellview_fingerprint(design) if (not is_inspect and design is not None) else None
         can_revert = bool(
-            design is not None and callable(getattr(design, "revert_design", None))
+            not is_inspect and design is not None and callable(getattr(design, "revert_design", None))
         )
         rollback_mode = "revert_unsaved" if can_revert else "none"
 
@@ -495,7 +575,7 @@ class _Runtime:
                     },
                 )
 
-        if design is not None and rollback_mode != "none":
+        if not is_inspect and design is not None and rollback_mode != "none":
             self._vnext_patch_journal[patch_id] = {
                 "workspace": workspace,
                 "cellview": cellview,
@@ -507,12 +587,13 @@ class _Runtime:
         elapsed_ms = round((time.monotonic() - started) * 1000, 3)
         return {
             "state": "passed",
+            "mode": mode,
             "patch_id": patch_id,
             "workspace": workspace,
             "cellview": cellview,
             "pre_fingerprint": pre_fp,
             "post_fingerprint": post_fp,
-            "fingerprint_changed": pre_fp != post_fp,
+            "fingerprint_changed": False if is_inspect else (pre_fp != post_fp),
             "diff_summary": summary,
             "rollback_mode": rollback_mode,
             "rollback_ready": rollback_mode != "none",

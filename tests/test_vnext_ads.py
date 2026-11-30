@@ -105,8 +105,9 @@ def test_selection_metadata_and_fingerprint_detects_edits() -> None:
     assert fp1 != fp2
 
 
-def test_remote_staging_queue_multi_group_flow() -> None:
-    q = RemoteStagingQueue()
+def test_remote_staging_queue_multi_group_flow(tmp_path) -> None:
+    q_path = tmp_path / "queue.json"
+    q = RemoteStagingQueue(path=q_path)
     g1 = q.upsert_group(
         {
             "workspace": "/tmp/ws",
@@ -130,6 +131,37 @@ def test_remote_staging_queue_multi_group_flow() -> None:
     dispatched = q.dispatch(global_note="保持 50 Ohm 匹配")
     assert dispatched["state"] == "dispatched"
     assert len(dispatched["groups"]) == 2
+    # Reload from same shared path verifies persistence & revision
+    q_reloaded = RemoteStagingQueue(path=q_path)
+    assert q_reloaded.count() == 2
+    assert q_reloaded.snapshot()["revision"] >= 3
+
+
+def test_vnext_live_run_inspect_skips_transaction_and_rollback() -> None:
+    design = _FakeDesign()
+    rt = _Runtime("de", "vnext_inspect")
+    rt.namespace["de"] = SimpleNamespace(
+        workspace_is_open=lambda: True,
+        active_workspace=lambda: SimpleNamespace(path="/tmp/fake_wrk"),
+        db=SimpleNamespace(Transaction=_FakeTransaction),
+    )
+    rt.namespace["de_app"] = SimpleNamespace(
+        current_window=lambda: object(),
+        get_design_in_uu_from_window=lambda win: design,
+    )
+    res = rt._vnext_live_run(
+        {
+            "mode": "inspect",
+            "code": "def run(api, context):\n    return {'mode': context['mode'], 'cvs': sorted(context['designs'].keys())}\n",
+            "summary": "Inspect layout read-only",
+            "patch_id": "p_inspect_1",
+        }
+    )
+    assert res["state"] == "passed"
+    assert res["rollback_mode"] == "none"
+    assert res["rollback_ready"] is False
+    assert res["program_result"] == {"mode": "inspect", "cvs": ["demo_lib:coupler:layout"]}
+    assert design._undo_stack == []
 
 
 def test_vnext_live_run_and_transaction_undo_rollback() -> None:

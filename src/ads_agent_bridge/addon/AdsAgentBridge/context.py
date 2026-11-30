@@ -17,9 +17,15 @@ import tempfile
 import threading
 import uuid
 from collections import OrderedDict
+from contextlib import contextmanager, suppress
 from itertools import islice
 from pathlib import Path
 from urllib.parse import quote, unquote
+
+try:
+    import fcntl as _fcntl
+except ImportError:
+    _fcntl = None
 
 SCHEMA_VERSION = 1
 MAX_CONTEXTS = 64
@@ -814,56 +820,114 @@ class ContextRegistry:
             self._ui_status = {"state": "stopped", "profile": self.profile}
 
 
+def _normalize_display_key(display: str | None = None) -> str:
+    raw = (display or os.environ.get("DISPLAY") or "default").strip()
+    if re.search(r":\d+\.\d+$", raw) and raw.endswith(".0"):
+        raw = raw[:-2]
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", raw)
+    return cleaned or "default"
+
+
+def shared_host_queue_path(display: str | None = None) -> Path:
+    root = Path.home() / ".eda-bridge-vnext"
+    return root / f"queue-{_normalize_display_key(display)}.json"
+
+
+@contextmanager
+def _queue_flock(queue_path: Path):
+    queue_path.parent.mkdir(parents=True, exist_ok=True)
+    if _fcntl is None:
+        yield
+        return
+    lock_path = queue_path.parent / f".{queue_path.stem}.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        _fcntl.flock(fd, _fcntl.LOCK_EX)
+        yield
+    finally:
+        with suppress(OSError):
+            _fcntl.flock(fd, _fcntl.LOCK_UN)
+        with suppress(OSError):
+            os.close(fd)
+
+
 class RemoteStagingQueue:
-    """In-ADS multi-group staging queue synced by Agent-host Runtime over local/SSH."""
+    """Display-scoped file-locked multi-group staging queue shared across host EDA tools."""
 
-    def __init__(self, eda="ads"):
+    def __init__(self, eda="ads", path: str | Path | None = None):
         self.eda = eda
+        self.path = Path(path) if path is not None else shared_host_queue_path()
         self._lock = threading.RLock()
-        self._batch_seq = 1
-        self._group_seq = 0
-        self._batch = self._fresh_batch()
 
-    def _fresh_batch(self):
+    def _fresh_batch(self, *, seq: int = 1, revision: int = 0):
         now = _utc_now()
         day = _datetime.datetime.now(_datetime.timezone.utc).strftime("%Y%m%d")
         return {
-            "batch_id": f"ads_batch_{day}_{self._batch_seq:03d}",
+            "schema_version": 1,
+            "batch_id": f"batch_{day}_{seq:03d}",
             "state": "collecting",
             "global_note": "",
             "groups": [],
+            "revision": revision,
             "created_at": now,
             "updated_at": now,
             "dispatched_at": None,
         }
 
+    def _read_unlocked(self):
+        if self.path.is_file():
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and isinstance(data.get("groups"), list):
+                    data.setdefault("schema_version", 1)
+                    data.setdefault("global_note", "")
+                    data.setdefault("revision", 0)
+                    return data
+            except (OSError, ValueError):
+                pass
+        return self._fresh_batch()
+
+    def _write_unlocked(self, batch):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for idx, grp in enumerate(batch.get("groups") or []):
+            grp["label"] = f"#{idx + 1}"
+        batch["revision"] = int(batch.get("revision") or 0) + 1
+        fd, tmp = tempfile.mkstemp(prefix=f".{self.path.name}.", dir=str(self.path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                json.dump(batch, fh, ensure_ascii=False, indent=2)
+                fh.write("\n")
+            with suppress(OSError):
+                os.chmod(tmp, 0o600)
+            os.replace(tmp, self.path)
+        finally:
+            if os.path.exists(tmp):
+                with suppress(OSError):
+                    os.unlink(tmp)
+
     def next_label(self):
-        with self._lock:
-            return f"#{len(self._batch['groups']) + 1}"
+        return f"#{len(self.snapshot()['groups']) + 1}"
 
     def count(self):
-        with self._lock:
-            return len(self._batch["groups"])
+        return len(self.snapshot()["groups"])
 
     def snapshot(self):
-        with self._lock:
-            return copy.deepcopy(self._batch)
+        with self._lock, _queue_flock(self.path):
+            return copy.deepcopy(self._read_unlocked())
 
     def upsert_group(self, data):
-        with self._lock:
-            self._group_seq += 1
-            groups = self._batch["groups"]
-            group_id = str(data.get("group_id") or "").strip() or f"G{self._group_seq}"
+        with self._lock, _queue_flock(self.path):
+            batch = self._read_unlocked()
+            groups = list(batch.get("groups") or [])
+            requested_id = str(data.get("group_id") or "").strip()
             now = _utc_now()
-            idx = next((i for i, g in enumerate(groups) if g.get("group_id") == group_id), None)
-            label = str(data.get("label") or "").strip() or (
-                groups[idx]["label"]
-                if idx is not None
-                else f"#{len(groups) + 1}"
+            group_id = requested_id or (
+                f"ads_{len(groups) + 1}_{hashlib.sha256(now.encode('utf-8')).hexdigest()[:6]}"
             )
+            idx = next((i for i, g in enumerate(groups) if g.get("group_id") == group_id), None)
             record = {
                 "group_id": group_id,
-                "label": label,
+                "label": f"#{idx + 1 if idx is not None else len(groups) + 1}",
                 "eda": self.eda,
                 "workspace": str(data.get("workspace") or ""),
                 "cellview": str(data.get("cellview") or ""),
@@ -878,40 +942,59 @@ class RemoteStagingQueue:
                 groups[idx] = record
             else:
                 groups.append(record)
-            self._batch["state"] = "collecting"
-            self._batch["dispatched_at"] = None
-            self._batch["updated_at"] = now
-            return {"group": copy.deepcopy(record), "batch": copy.deepcopy(self._batch)}
+            batch["groups"] = groups
+            batch["state"] = "collecting"
+            batch["dispatched_at"] = None
+            batch["updated_at"] = now
+            self._write_unlocked(batch)
+            return {"group": copy.deepcopy(record), "batch": copy.deepcopy(batch)}
 
     def dispatch(self, global_note=None):
-        with self._lock:
-            if not self._batch["groups"]:
+        with self._lock, _queue_flock(self.path):
+            batch = self._read_unlocked()
+            if not batch["groups"]:
                 raise ValueError("cannot dispatch empty ADS staging queue")
             if global_note is not None:
-                self._batch["global_note"] = str(global_note).strip()
+                batch["global_note"] = str(global_note).strip()
             now = _utc_now()
-            self._batch["state"] = "dispatched"
-            self._batch["dispatched_at"] = now
-            self._batch["updated_at"] = now
-            return copy.deepcopy(self._batch)
+            batch["state"] = "dispatched"
+            batch["dispatched_at"] = now
+            batch["updated_at"] = now
+            self._write_unlocked(batch)
+            return copy.deepcopy(batch)
 
     def delete_group(self, group_id):
-        with self._lock:
-            before = len(self._batch["groups"])
+        with self._lock, _queue_flock(self.path):
+            batch = self._read_unlocked()
+            before = len(batch["groups"])
             remaining = [
-                g for g in self._batch["groups"] if g.get("group_id") != group_id
+                g for g in batch["groups"] if g.get("group_id") != group_id
             ]
-            for idx, grp in enumerate(remaining):
-                grp["label"] = f"#{idx + 1}"
-            self._batch["groups"] = remaining
+            batch["groups"] = remaining
             removed = len(remaining) != before
             if removed:
-                self._batch["updated_at"] = _utc_now()
-            return removed, copy.deepcopy(self._batch)
+                batch["updated_at"] = _utc_now()
+                self._write_unlocked(batch)
+            return removed, copy.deepcopy(batch)
+
+    def delete_groups(self, group_ids):
+        targets = {str(gid) for gid in (group_ids or []) if gid}
+        if not targets:
+            return 0, self.snapshot()
+        with self._lock, _queue_flock(self.path):
+            batch = self._read_unlocked()
+            before = len(batch["groups"])
+            remaining = [g for g in batch["groups"] if str(g.get("group_id") or "") not in targets]
+            removed_count = before - len(remaining)
+            if removed_count:
+                batch["groups"] = remaining
+                batch["updated_at"] = _utc_now()
+                self._write_unlocked(batch)
+            return removed_count, copy.deepcopy(batch)
 
     def clear(self):
-        with self._lock:
-            self._batch_seq += 1
-            self._group_seq = 0
-            self._batch = self._fresh_batch()
-            return copy.deepcopy(self._batch)
+        with self._lock, _queue_flock(self.path):
+            prev = self._read_unlocked()
+            fresh = self._fresh_batch(revision=int(prev.get("revision") or 0))
+            self._write_unlocked(fresh)
+            return copy.deepcopy(fresh)
