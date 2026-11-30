@@ -38,7 +38,12 @@ def setup_profile(profile, addon):
     try:
         server = BridgeServer(profile)
         server.start()
-        ui = ContextUi(profile, server.contexts, staging=server.staging)
+        ui = ContextUi(
+            profile,
+            server.contexts,
+            staging=server.staging,
+            rollback_handler=lambda pid: server._vnext_live_rollback({"patch_id": pid}),
+        )
         ui.setup(addon)
     except Exception:
         if server is not None:

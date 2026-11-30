@@ -7,6 +7,7 @@ run inside every supported ADS embedded Python environment.
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import datetime as _datetime
 import hashlib
@@ -15,6 +16,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from itertools import islice
@@ -817,12 +819,32 @@ class ContextRegistry:
 class RemoteStagingQueue:
     """In-ADS multi-group staging queue synced by Agent-host Runtime over local/SSH."""
 
-    def __init__(self, eda="ads"):
+    def __init__(self, eda="ads", max_history=20):
         self.eda = eda
         self._lock = threading.RLock()
         self._batch_seq = 1
         self._group_seq = 0
+        self._max_history = max(1, int(max_history))
+        self._history = []
+        self._listeners = []
         self._batch = self._fresh_batch()
+
+    def subscribe(self, callback):
+        with self._lock:
+            if callback not in self._listeners:
+                self._listeners.append(callback)
+
+    def unsubscribe(self, callback):
+        with self._lock:
+            self._listeners = [cb for cb in self._listeners if cb is not callback]
+
+    def _notify(self):
+        with self._lock:
+            listeners = list(self._listeners)
+            snap = self.snapshot()
+        for cb in listeners:
+            with contextlib.suppress(Exception):
+                cb(snap)
 
     def _fresh_batch(self):
         now = _utc_now()
@@ -848,7 +870,82 @@ class RemoteStagingQueue:
 
     def snapshot(self):
         with self._lock:
-            return copy.deepcopy(self._batch)
+            snap = copy.deepcopy(self._batch)
+            snap["history"] = copy.deepcopy(self._history)
+            return snap
+
+    def record_execution(
+        self,
+        patch_id,
+        *,
+        status,
+        summary="",
+        cellview="",
+        elapsed_ms=None,
+        error="",
+        rollback_ready=False,
+        groups=None,
+    ):
+        with self._lock:
+            now = _utc_now()
+            pid = str(patch_id or "").strip() or f"run-{int(time.time() * 1000)}"
+            existing = next((item for item in self._history if item.get("patch_id") == pid), None)
+            if existing is not None:
+                existing["status"] = str(status)
+                if summary:
+                    existing["summary"] = str(summary)[:240]
+                if cellview:
+                    existing["cellview"] = str(cellview)
+                if elapsed_ms is not None:
+                    existing["elapsed_ms"] = round(float(elapsed_ms), 3)
+                existing["error"] = str(error or "")[:400]
+                existing["rollback_ready"] = bool(rollback_ready)
+                if groups is not None:
+                    existing["group_labels"] = [
+                        str(g.get("label") or "") for g in groups if isinstance(g, dict) and g.get("label")
+                    ]
+                existing["updated_at"] = now
+                record = copy.deepcopy(existing)
+            else:
+                record = {
+                    "patch_id": pid,
+                    "status": str(status),
+                    "summary": str(summary or "Live Patch")[:240],
+                    "cellview": str(cellview or ""),
+                    "elapsed_ms": round(float(elapsed_ms), 3) if elapsed_ms is not None else None,
+                    "error": str(error or "")[:400],
+                    "rollback_ready": bool(rollback_ready),
+                    "group_labels": [
+                        str(g.get("label") or "")
+                        for g in (groups or [])
+                        if isinstance(g, dict) and g.get("label")
+                    ],
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                self._history.insert(0, record)
+                if len(self._history) > self._max_history:
+                    del self._history[self._max_history :]
+                record = copy.deepcopy(record)
+        self._notify()
+        return record
+
+    def mark_reverted(self, patch_id, elapsed_ms=None):
+        with self._lock:
+            pid = str(patch_id or "").strip()
+            existing = next((item for item in self._history if item.get("patch_id") == pid), None)
+            if existing is not None:
+                existing["status"] = "reverted"
+                existing["rollback_ready"] = False
+                if elapsed_ms is not None:
+                    existing["revert_elapsed_ms"] = round(float(elapsed_ms), 3)
+                existing["updated_at"] = _utc_now()
+                result = copy.deepcopy(existing)
+            else:
+                result = None
+        if result is not None:
+            self._notify()
+        return result
 
     def upsert_group(self, data):
         with self._lock:
@@ -886,7 +983,9 @@ class RemoteStagingQueue:
             self._batch["state"] = "collecting"
             self._batch["dispatched_at"] = None
             self._batch["updated_at"] = now
-            return {"group": copy.deepcopy(record), "batch": copy.deepcopy(self._batch)}
+            out = {"group": copy.deepcopy(record), "batch": copy.deepcopy(self._batch)}
+        self._notify()
+        return out
 
     def dispatch(self, global_note=None):
         with self._lock:
@@ -898,7 +997,9 @@ class RemoteStagingQueue:
             self._batch["state"] = "dispatched"
             self._batch["dispatched_at"] = now
             self._batch["updated_at"] = now
-            return copy.deepcopy(self._batch)
+            out = copy.deepcopy(self._batch)
+        self._notify()
+        return out
 
     def delete_group(self, group_id):
         with self._lock:
@@ -909,11 +1010,16 @@ class RemoteStagingQueue:
             removed = len(self._batch["groups"]) != before
             if removed:
                 self._batch["updated_at"] = _utc_now()
-            return removed, copy.deepcopy(self._batch)
+            out = (removed, copy.deepcopy(self._batch))
+        if removed:
+            self._notify()
+        return out
 
     def clear(self):
         with self._lock:
             self._batch_seq += 1
             self._group_seq = 0
             self._batch = self._fresh_batch()
-            return copy.deepcopy(self._batch)
+            out = copy.deepcopy(self._batch)
+        self._notify()
+        return out
