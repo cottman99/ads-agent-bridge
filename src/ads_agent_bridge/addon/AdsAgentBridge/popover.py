@@ -309,11 +309,11 @@ class AnnotationPopover(QtWidgets.QDialog):
         self.note_edit = _NoteInput(self)
         self.note_edit.setObjectName("note-edit")
         self.note_edit.setPlaceholderText(
-            "输入批注… Enter 暂存本组 / Ctrl+Enter 提交全部 / Shift+Enter 换行 / Esc 取消"
+            "输入批注… 按 Enter 加入队列（即时同步 Agent）/ Shift+Enter 换行 / Esc 取消"
         )
         self.note_edit.setFixedHeight(64)
         self.note_edit.stage_requested.connect(self._handle_stage)
-        self.note_edit.dispatch_requested.connect(self._handle_dispatch)
+        self.note_edit.dispatch_requested.connect(self._handle_stage)
         self.note_edit.cancel_requested.connect(self.reject)
         body.addWidget(self.note_edit)
 
@@ -329,19 +329,14 @@ class AnnotationPopover(QtWidgets.QDialog):
         cancel_btn = QtWidgets.QPushButton("ESC 取消")
         cancel_btn.setProperty("class", "ak-btn")
         cancel_btn.clicked.connect(self.reject)
-        stage_btn = QtWidgets.QPushButton("ENTER 暂存本条")
-        stage_btn.setObjectName("btn-stage")
+        stage_btn = QtWidgets.QPushButton("ENTER 加入队列")
+        stage_btn.setObjectName("btn-dispatch")
         stage_btn.setProperty("class", "ak-btn")
+        stage_btn.setDefault(True)
         stage_btn.clicked.connect(self._handle_stage)
-        self._dispatch_btn = QtWidgets.QPushButton("CTRL+ENTER 直接提交")
-        self._dispatch_btn.setObjectName("btn-dispatch")
-        self._dispatch_btn.setProperty("class", "ak-btn")
-        self._dispatch_btn.setDefault(True)
-        self._dispatch_btn.clicked.connect(self._handle_dispatch)
 
         buttons.addWidget(cancel_btn)
         buttons.addWidget(stage_btn)
-        buttons.addWidget(self._dispatch_btn)
         body.addLayout(buttons)
 
         col.addLayout(body)
@@ -387,15 +382,12 @@ class AnnotationPopover(QtWidgets.QDialog):
         next_label = initial_label or f"#{staged_n + 1}"
         self._grp_badge.setText(next_label)
         self.setWindowTitle(f"EDA BRIDGE // {next_label}")
-        self._staged_tag.setText(f"{staged_n:02d} STAGED")
+        self._staged_tag.setText(f"{staged_n:02d} IN QUEUE")
         self._staged_hd.setText(
-            f"STAGED QUEUE // 已暂存 {staged_n:02d} 条（将随当前一并提交）"
+            f"QUEUE // 队列已有 {staged_n:02d} 条（直接对 Agent 说话即可读取）"
         )
         self._staged_panel.setVisible(len(self._groups) > 0)
         self._clear_btn.setVisible(self._on_clear is not None and staged_n > 0)
-        self._dispatch_btn.setText(
-            f"CTRL+ENTER 提交全部 ({staged_n + 1}条)" if staged_n > 0 else "CTRL+ENTER 直接提交"
-        )
         self.adjustSize()
 
     def _handle_remove(self, group_id: str) -> None:

@@ -228,6 +228,9 @@ class ContextUi:
                     "note": note_text,
                 }
             )
+            clip_text = self._format_batch_clipboard(self.staging.snapshot())
+            if clip_text:
+                self._copy_text(clip_text)
 
         def _dispatch(note_text: str):
             _stage(note_text)
