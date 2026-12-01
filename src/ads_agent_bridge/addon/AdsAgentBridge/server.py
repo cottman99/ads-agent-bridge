@@ -479,6 +479,7 @@ class _Runtime:
         validate_code = args.get("validate_code")
         expected_cellview = str(args.get("cellview") or "").strip() or None
         expected_workspace = str(args.get("workspace") or "").strip() or None
+        branch_name = str(args.get("branch_name") or "").strip() or None
         extra_cellviews = list(args.get("cellviews") or [])
 
         design, workspace, cellview = self._vnext_active_design_info()
@@ -502,8 +503,41 @@ class _Runtime:
             design = designs_map[expected_cellview]
             cellview = expected_cellview
 
-        pre_fp = compute_cellview_fingerprint(design) if (not is_inspect and design is not None) else None
+        source_cellview = cellview
+        branched_cell = None
         de = self.namespace.get("de")
+        db_uu_mod = None
+        tx_type = None
+        if de is not None and self.profile == "de":
+            try:
+                from keysight.ads.de import db_uu as _db_uu
+
+                db_uu_mod = _db_uu
+                if not is_inspect:
+                    tx_type = getattr(_db_uu, "Transaction", None)
+            except Exception:
+                if not is_inspect:
+                    tx_type = getattr(getattr(de, "db", None), "Transaction", None)
+
+        if not is_inspect and branch_name and design is not None and db_uu_mod is not None:
+            lib_name = str(getattr(design, "lib_name", "") or "").strip()
+            view_name = str(getattr(design, "view_name", "layout") or "layout").strip()
+            target_cv = f"{lib_name}:{branch_name}:{view_name}" if lib_name else branch_name
+            creator = (
+                getattr(db_uu_mod, "create_schematic", None)
+                if view_name == "schematic"
+                else getattr(db_uu_mod, "create_layout", None)
+            )
+            if not callable(creator) or not callable(getattr(db_uu_mod, "copy_design", None)):
+                raise RuntimeError("ADS db_uu create/copy_design API unavailable for branch_design")
+            branch_design = creator(target_cv)
+            db_uu_mod.copy_design(design, branch_design)
+            design = branch_design
+            cellview = target_cv
+            designs_map[target_cv] = branch_design
+            branched_cell = branch_name
+
+        pre_fp = compute_cellview_fingerprint(design) if (not is_inspect and design is not None) else None
         api = SimpleNamespace(
             **{
                 key: value
@@ -511,17 +545,8 @@ class _Runtime:
                 if key in {"de", "dds", "ael", "de_app"}
             }
         )
-        tx_type = None
-        if de is not None and self.profile == "de":
-            try:
-                from keysight.ads.de import db_uu
-
-                api.db = db_uu
-                if not is_inspect:
-                    tx_type = getattr(db_uu, "Transaction", None)
-            except Exception:
-                if not is_inspect:
-                    tx_type = getattr(getattr(de, "db", None), "Transaction", None)
+        if db_uu_mod is not None:
+            api.db = db_uu_mod
 
         context = {
             "workspace": workspace,
@@ -549,10 +574,35 @@ class _Runtime:
             program_result = execute_python(program, api, context, max_output_bytes=max_out)
 
         post_fp = compute_cellview_fingerprint(design) if (not is_inspect and design is not None) else None
+        can_undo = bool(not is_inspect and design is not None and callable(getattr(design, "undo", None)))
         can_revert = bool(
             not is_inspect and design is not None and callable(getattr(design, "revert_design", None))
         )
-        rollback_mode = "revert_unsaved" if can_revert else "none"
+        if is_inspect or design is None:
+            rollback_mode = "none"
+        elif branched_cell is not None:
+            rollback_mode = "delete_branch"
+        elif can_undo and tx_type is not None:
+            rollback_mode = "transaction"
+        elif can_revert:
+            rollback_mode = "revert_unsaved"
+        else:
+            rollback_mode = "none"
+
+        def _cleanup_on_failure() -> bool:
+            if rollback_mode == "transaction":
+                with contextlib.suppress(Exception):
+                    design.undo()
+                    return True
+            elif rollback_mode == "revert_unsaved":
+                with contextlib.suppress(Exception):
+                    design.revert_design()
+                    return True
+            elif rollback_mode == "delete_branch" and branched_cell is not None:
+                with contextlib.suppress(Exception):
+                    design.library.delete_cell(branched_cell)
+                    return True
+            return False
 
         validation_result = None
         if isinstance(validate_code, str) and validate_code.strip():
@@ -561,9 +611,7 @@ class _Runtime:
                 val_program, api, context, entrypoint="validate", max_output_bytes=max_out
             )
             if validation_result.get("status") != "passed":
-                if can_revert:
-                    with contextlib.suppress(Exception):
-                        design.revert_design()
+                auto_reverted = _cleanup_on_failure()
                 raise ExecutionError(
                     "validation_failed",
                     "ADS vNext live validation did not pass",
@@ -571,7 +619,7 @@ class _Runtime:
                     evidence={
                         "program_result": program_result,
                         "validation_result": validation_result,
-                        "auto_reverted": can_revert,
+                        "auto_reverted": auto_reverted,
                     },
                 )
 
@@ -579,6 +627,9 @@ class _Runtime:
             self._vnext_patch_journal[patch_id] = {
                 "workspace": workspace,
                 "cellview": cellview,
+                "source_cellview": source_cellview,
+                "branch_cell": branched_cell,
+                "lib_name": getattr(design, "lib_name", None),
                 "pre_fingerprint": pre_fp,
                 "post_fingerprint": post_fp,
                 "rollback_mode": rollback_mode,
@@ -625,16 +676,25 @@ class _Runtime:
 
         mode = record["rollback_mode"]
         started = time.monotonic()
+        after_fp = None
+        restored = False
         if mode == "transaction":
             design.undo()
+            after_fp = compute_cellview_fingerprint(design)
+            restored = bool(record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"])
         elif mode == "revert_unsaved":
             design.revert_design()
+            after_fp = compute_cellview_fingerprint(design)
+            restored = bool(record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"])
+        elif mode == "delete_branch":
+            branch_cell = record.get("branch_cell")
+            if branch_cell and getattr(design, "library", None) is not None:
+                design.library.delete_cell(str(branch_cell))
+            restored = True
         else:
             raise RuntimeError(f"Unsupported rollback mode: {mode}")
         elapsed_ms = round((time.monotonic() - started) * 1000, 3)
 
-        after_fp = compute_cellview_fingerprint(design)
-        restored = bool(record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"])
         del self._vnext_patch_journal[patch_id]
         return {
             "rolled_back": True,

@@ -207,6 +207,40 @@ def test_vnext_live_run_and_transaction_undo_rollback() -> None:
     assert design.instances["R1"].parameters["R"].value == "50 Ohm"
 
 
+def test_vnext_live_run_prefers_transaction_undo_when_design_supports_undo() -> None:
+    design = _FakeDesign()
+    design.undo = design.revert_design  # type: ignore[attr-defined]
+    rt = _Runtime("de", "vnext_tx_undo")
+    rt.namespace["de"] = SimpleNamespace(
+        workspace_is_open=lambda: True,
+        active_workspace=lambda: SimpleNamespace(path="/tmp/fake_wrk"),
+        db=SimpleNamespace(Transaction=_FakeTransaction),
+    )
+    rt.namespace["de_app"] = SimpleNamespace(
+        current_window=lambda: object(),
+        get_design_in_uu_from_window=lambda win: design,
+    )
+    res = rt._vnext_live_run(
+        {
+            "code": (
+                "def run(api, context):\n"
+                "    d = context['design']\n"
+                "    d.instances['R1'].parameters['R'].value = '68 Ohm'\n"
+                "    return {'r': '68 Ohm'}\n"
+            ),
+            "summary": "Tune R1 to 68 Ohm",
+            "patch_id": "p_tx_undo",
+        }
+    )
+    assert res["rollback_mode"] == "transaction"
+    assert res["rollback_ready"] is True
+    rb = rt._vnext_live_rollback({"patch_id": "p_tx_undo"})
+    assert rb["rolled_back"] is True
+    assert rb["rollback_mode"] == "transaction"
+    assert rb["fingerprint_restored"] is True
+    assert design.instances["R1"].parameters["R"].value == "50 Ohm"
+
+
 def test_select_vnext_slot_prefers_staged_window_then_matching_workspace() -> None:
     from ads_agent_bridge.runtime_adapter import _AdsAdapterBase
 

@@ -1609,6 +1609,7 @@ class _AdsAdapterBase:
                 "workspace": request.payload.get("workspace"),
                 "cellview": request.payload.get("cellview"),
                 "cellviews": request.payload.get("cellviews"),
+                "branch_name": request.payload.get("branch_name"),
                 "purpose": request.purpose,
                 "admission": context.admission,
             }
