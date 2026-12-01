@@ -925,28 +925,54 @@ class _Runtime:
         design_from_window = getattr(de_app, "get_design_in_uu_from_window", None)
         if not callable(current_window) or not callable(design_from_window):
             raise RuntimeError("ADS current-design window APIs are unavailable")
+
+        def _cv_name(d: Any) -> str:
+            return ":".join(
+                str(getattr(d, name, "") or "") for name in ("lib_name", "cell_name", "view_name")
+            )
+
+        def _find_in_open_windows() -> Any | None:
+            find_by_type = getattr(de_app, "find_windows_by_type", None)
+            window_types = getattr(de_app, "WindowType", None)
+            if not callable(find_by_type) or window_types is None:
+                return None
+            for attr in ("LAYOUT_WINDOW", "SCHEMATIC_WINDOW", "SYMBOL_WINDOW"):
+                wt = getattr(window_types, attr, None)
+                if wt is None:
+                    continue
+                with contextlib.suppress(Exception):
+                    for win in find_by_type(wt) or ():
+                        cand = design_from_window(win)
+                        if cand is not None and _cv_name(cand) == expected_design:
+                            return cand
+            return None
+
         window = current_window()
         try:
             design = design_from_window(window) if window is not None else None
         except Exception:
             design = None
-        if design is None and activate:
-            ael = self.namespace.get("ael")
-            if ael is None:
-                raise RuntimeError("ADS AEL is required to activate the requested design")
-            design_context = ael.call.de_get_design_context_from_name(expected_design)
-            ael.call.de_bring_context_to_top_or_open_new_window(design_context)
-            window = current_window()
-            try:
-                design = design_from_window(window) if window is not None else None
-            except Exception:
-                design = None
+        if (design is None or _cv_name(design) != expected_design) and activate:
+            matched = _find_in_open_windows()
+            if matched is not None:
+                design = matched
+            else:
+                ael = self.namespace.get("ael")
+                if ael is None:
+                    raise RuntimeError("ADS AEL is required to activate the requested design")
+                design_context = ael.call.de_get_design_context_from_name(expected_design)
+                ael.call.de_bring_context_to_top_or_open_new_window(design_context)
+                matched = _find_in_open_windows()
+                if matched is not None:
+                    design = matched
+                else:
+                    window = current_window()
+                    with contextlib.suppress(Exception):
+                        design = design_from_window(window) if window is not None else None
         if design is None:
             raise RuntimeError("Activate one ADS design window before a live design operation")
 
-        actual_design = ":".join(
-            str(getattr(design, name, "") or "") for name in ("lib_name", "cell_name", "view_name")
-        )
+        actual_design = _cv_name(design)
         if actual_design != expected_design:
             raise RuntimeError(
                 f"Active ADS design mismatch: expected {expected_design}, got {actual_design or 'unknown'}"
