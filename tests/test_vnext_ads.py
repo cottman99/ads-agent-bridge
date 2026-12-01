@@ -514,5 +514,84 @@ def test_vnext_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) 
     assert deleted_cells == ["coupler_br"]
 
 
+def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    from eda_bridge_runtime import RequestEnvelope
+
+    from ads_agent_bridge.native_program import _parse_ads_progress
+    from ads_agent_bridge.runtime_adapter import _AdsAdapterBase, build_runtime
+
+    ws = tmp_path / "demo_wrk"
+    ws.mkdir()
+    (ws / "workspace.ads").write_text("", encoding="utf-8")
+
+    req_solve = RequestEnvelope(
+        purpose="ADS copy_solve isolation",
+        target={"eda": "keysight-ads", "slot": "ads_live_slot"},
+        operation="vnext.run",
+        payload={
+            "mode": "copy_solve",
+            "workspace": str(ws),
+            "patch_id": "patch_ads_1",
+            "wait_seconds": 15,
+            "max_runtime_seconds": 2400,
+            "stall_timeout_seconds": 600,
+        },
+        idempotency_key="ads-cs-1",
+    )
+    keys = _AdsAdapterBase.resource_keys(req_solve)
+    assert len(keys) == 1
+    assert ":copy_solve:" in keys[0]
+    assert keys[0].endswith(":patch_ads_1")
+    assert f"keysight-ads:path:{os.path.normcase(str(ws.resolve()))}" not in keys
+    assert "keysight-ads:session:ads_live_slot" not in keys
+
+    captured_plans: list[dict] = []
+    monkeypatch.setattr(
+        "ads_agent_bridge.runtime_adapter.select_instance",
+        lambda _i=None: SimpleNamespace(
+            instance_id="ads2027", product_version="ADS 2027", year=2027
+        ),
+    )
+    monkeypatch.setattr(
+        "ads_agent_bridge.design_plan.workspace_fingerprint", lambda _p: "b" * 64
+    )
+    monkeypatch.setattr(
+        "ads_agent_bridge.runtime_adapter.execute_native_program",
+        lambda plan, **_kw: captured_plans.append(plan)
+        or {"program_result": {"ok": True}, "validation_result": {"status": "passed"}},
+    )
+
+    rt = build_runtime(tmp_path / "ledger.sqlite3")
+    req_budget = RequestEnvelope(
+        purpose="ADS budget check",
+        target={"eda": "keysight-ads"},
+        operation="vnext.run",
+        payload={
+            "mode": "copy_solve",
+            "workspace": str(ws),
+            "patch_id": "patch_ads_budget",
+            "code": "def run(api, context):\n    return {'ok': True}\n",
+            "summary": "ADS copy_solve budget",
+            "wait_seconds": 10,
+            "max_runtime_seconds": 2400,
+            "stall_timeout_seconds": 600,
+        },
+        idempotency_key="ads-cs-2",
+    )
+    resp = rt.execute(req_budget)
+    assert resp.status == "passed"
+    assert len(captured_plans) == 1
+    assert captured_plans[0]["limits"]["timeout_seconds"] == 2400
+    assert captured_plans[0]["limits"]["stall_timeout_seconds"] == 600
+
+    p_sp = _parse_ads_progress("Running hpeesofsim SP1 75.0%\n", "", "run")
+    assert p_sp["phase"] == "simulating"
+    assert "SP1" in p_sp["detail"]
+    assert "75.0%" in p_sp["detail"]
+
+
+
 
 

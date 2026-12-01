@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +119,23 @@ class _AdsAdapterBase:
         from eda_bridge_runtime.resources import resource_keys
 
         target = dict(request.target)
+        if (
+            request.operation == "vnext.run"
+            and str((request.payload or {}).get("mode") or "") == "copy_solve"
+        ):
+            source = (
+                request.payload.get("workspace")
+                or target.get("workspace")
+                or target.get("project")
+                or "unresolved"
+            )
+            canonical = (
+                os.path.normcase(str(Path(str(source)).expanduser().resolve()))
+                if source != "unresolved"
+                else "unresolved"
+            )
+            patch_id = str(request.payload.get("patch_id") or request.request_id)
+            return (f"keysight-ads:copy_solve:{canonical}:{patch_id}",)
         continuation = continuation_reference(target, request.payload)
         if continuation:
             target.update(resolve_continuation_context(continuation)["identity"])
@@ -1693,7 +1712,21 @@ class _AdsAdapterBase:
                     "required_artifacts": [],
                 },
                 "limits": {
-                    "timeout_seconds": int(request.payload.get("wait_seconds") or 600),
+                    "timeout_seconds": max(
+                        30,
+                        min(
+                            86400,
+                            int(
+                                request.payload.get("max_runtime_seconds")
+                                or 1800
+                            ),
+                        ),
+                    ),
+                    "stall_timeout_seconds": (
+                        900
+                        if request.payload.get("stall_timeout_seconds") is None
+                        else max(0, min(86400, int(request.payload["stall_timeout_seconds"])))
+                    ),
                     "max_output_bytes": 1048576,
                 },
             }
@@ -1767,7 +1800,27 @@ class _AdsAdapterBase:
         from eda_bridge_runtime import JobStore
 
         jobs_path = default_ledger_path().parent / "jobs.sqlite3"
-        job = JobStore(jobs_path).get(str(request.payload["job_id"]))
+        store = JobStore(jobs_path)
+        store.recover_orphans()
+        job_id = str(request.payload["job_id"])
+        job = store.get(job_id)
+        latest_progress = None
+        for ev in reversed(store.events(job_id)):
+            detail = ev.get("detail") or {}
+            if detail.get("event") == "job.progress" and isinstance(detail.get("progress"), dict):
+                latest_progress = detail["progress"]
+                break
+        elapsed_seconds = None
+        try:
+            started_dt = datetime.fromisoformat(str(job["created_at"]))
+            end_dt = (
+                datetime.fromisoformat(str(job["updated_at"]))
+                if job["state"] in {"passed", "failed", "cancelled", "uncertain", "orphaned"}
+                else datetime.now(timezone.utc)
+            )
+            elapsed_seconds = round(max(0.0, (end_dt - started_dt).total_seconds()), 1)
+        except Exception:
+            elapsed_seconds = None
         result_envelope = job.get("result") or {}
         inner_data = ((result_envelope.get("result") or {}).get("data")) or {}
         return AdapterResult(
@@ -1776,6 +1829,8 @@ class _AdsAdapterBase:
                 "job_id": job["job_id"],
                 "state": job["state"],
                 "diff_summary": inner_data.get("diff_summary"),
+                "progress": latest_progress,
+                "elapsed_seconds": elapsed_seconds,
                 "metrics": inner_data.get("metrics"),
                 "artifacts": (result_envelope.get("result") or {}).get("artifacts", []),
                 "evidence_paths": inner_data.get("evidence_paths") or [],

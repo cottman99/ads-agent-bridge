@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -13,6 +14,7 @@ from typing import Any
 
 from eda_bridge_runtime import validate_native_program
 from eda_bridge_runtime.admission import assert_admission
+from eda_bridge_runtime.cancellation import emit_progress
 from eda_bridge_runtime.errors import ExecutionError, error_facts
 from eda_bridge_runtime.process_execution import run_owned_process
 from eda_bridge_runtime.promotion import promote_paths
@@ -22,6 +24,35 @@ from .config import select_instance
 from .design_plan import _environment, _result, workspace_fingerprint
 
 _RUNTIMES = {"de": "ads.python.de", "dds": "ads.python.dds"}
+
+
+def _parse_ads_progress(stdout_tail: str, stderr_tail: str, entrypoint: str) -> dict[str, Any]:
+    """Extract coarse ADS hpeesofsim / Momentum / validation stage from worker tails."""
+    text = f"{stdout_tail}\n{stderr_tail}"
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    phase = "validating" if entrypoint == "validate" else "running"
+    detail = "Validating isolated ADS output" if entrypoint == "validate" else "Executing isolated ADS Python"
+    for line in reversed(lines):
+        m_pct = re.search(r"(\d+(?:\.\d+)?)\s*%", line)
+        m_ana = re.search(r"\b(SP\d+|HB\d+|Tran\d+|Momentum|AC\d+|DC\d+)\b", line)
+        if m_pct and m_ana:
+            phase = "simulating"
+            detail = f"{m_ana.group(1)} ({m_pct.group(1)}%)"
+            break
+        if m_ana:
+            phase = "simulating"
+            detail = f"Simulating {m_ana.group(1)}: {line[:90]}"
+            break
+        m_freq = re.search(r"\bfreq\s*=\s*([0-9.]+\s*[GMk]?Hz)", line, re.I)
+        if m_freq:
+            phase = "simulating"
+            detail = f"Sweeping {m_freq.group(1)}"
+            break
+        if "hpeesofsim" in line.lower() or "running" in line.lower():
+            phase = "simulating"
+            detail = line[:120]
+            break
+    return {"phase": phase, "detail": detail}
 
 
 def _instance_version_selectors(instance: Any) -> set[str]:
@@ -75,6 +106,8 @@ def _run_program(
     deadline: float,
     max_output_bytes: int,
     admission: dict,
+    stall_timeout: float | None = None,
+    stage_root: Path | None = None,
 ) -> dict[str, Any]:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -104,6 +137,33 @@ def _run_program(
         + os.pathsep + str(Path(str(files("eda_bridge_runtime"))).parent)
         + os.pathsep + environment.get("PYTHONPATH", "")
     )
+    emit_progress(
+        {
+            "phase": "validating" if entrypoint == "validate" else "running",
+            "detail": (
+                "Running isolated ADS validation"
+                if entrypoint == "validate"
+                else "Running isolated ADS solver"
+            ),
+            "elapsed_seconds": 0.0,
+        }
+    )
+
+    def _on_progress(raw: dict[str, Any]) -> None:
+        parsed = _parse_ads_progress(
+            raw.get("stdout_tail", ""), raw.get("stderr_tail", ""), entrypoint
+        )
+        emit_progress(
+            {
+                **parsed,
+                "elapsed_seconds": raw.get("elapsed_seconds", 0.0),
+                "idle_seconds": raw.get("idle_seconds", 0.0),
+            }
+        )
+
+    watch_dirs = [invocation_path.parent]
+    if stage_root is not None and stage_root != invocation_path.parent:
+        watch_dirs.append(stage_root)
     completed = run_owned_process(
         [
             instance.python_executable,
@@ -112,6 +172,11 @@ def _run_program(
             str(invocation_path),
         ],
         timeout=remaining,
+        stall_timeout=stall_timeout,
+        isolated_copy=True,
+        progress_callback=_on_progress,
+        progress_interval_seconds=3.0,
+        watch_paths=watch_dirs,
         env=environment,
         cwd=str(invocation_path.parent),
         max_output_bytes=max_output_bytes + 1048576,
@@ -184,9 +249,9 @@ def execute_native_program(
     succeeded = False
     try:
         staging_started = time.monotonic()
+        emit_progress({"phase": "staging", "detail": "Copying isolated ADS workspace", "elapsed_seconds": 0.0})
         shutil.copytree(source, staged_workspace)
-        if scope["artifacts"]:
-            staged_artifacts.mkdir()
+        staged_artifacts.mkdir(parents=True, exist_ok=True)
         staging_ms = round((time.monotonic() - staging_started) * 1000, 3)
         context = {
             "workspace": str(staged_workspace),
@@ -197,6 +262,7 @@ def execute_native_program(
             "mode": "background",
         }
         program_started = time.monotonic()
+        stall_timeout = plan["limits"].get("stall_timeout_seconds")
         program_result = _run_program(
             instance=instance,
             program=plan["program"],
@@ -206,6 +272,8 @@ def execute_native_program(
             deadline=deadline,
             max_output_bytes=plan["limits"]["max_output_bytes"],
             admission=admission,
+            stall_timeout=stall_timeout,
+            stage_root=stage_root,
         )
         program_ms = round((time.monotonic() - program_started) * 1000, 3)
         if workspace_fingerprint(source) != source_before:
@@ -241,6 +309,8 @@ def execute_native_program(
             deadline=deadline,
             max_output_bytes=plan["limits"]["max_output_bytes"],
             admission=admission,
+            stall_timeout=stall_timeout,
+            stage_root=stage_root,
         )
         validation_ms = round((time.monotonic() - validation_started) * 1000, 3)
         if validation_result.get("status") != "passed":
