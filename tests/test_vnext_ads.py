@@ -390,4 +390,129 @@ def test_vnext_live_run_dirty_state_rollback_scope_and_validation_safety(monkeyp
     assert design.instances["R1"].parameters["R"].value == "90 Ohm"
 
 
+def test_vnext_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) -> None:
+    source_design = _FakeDesign()
+    source_saved = {"count": 0}
+    source_design.save_design = lambda: source_saved.__setitem__("count", source_saved["count"] + 1)  # type: ignore[attr-defined]
+
+    created_cells: dict[str, _FakeDesign] = {}
+    deleted_cells: list[str] = []
+    window_closed = {"count": 0}
+
+    class _FakeLibrary:
+        def cell_exists(self, name: str) -> bool:
+            return name in created_cells
+
+        def delete_cell(self, name: str) -> None:
+            if window_closed["count"] == 0 and getattr(created_cells[name], "_in_window", False):
+                raise RuntimeError("The cell has open cellviews.")
+            deleted_cells.append(name)
+            created_cells.pop(name, None)
+
+    fake_lib = _FakeLibrary()
+    source_design.library = fake_lib  # type: ignore[attr-defined]
+
+    def _create_layout(cv: str) -> _FakeDesign:
+        cell = cv.split(":")[1]
+        d = _FakeDesign()
+        d.cell_name = cell
+        d.library = fake_lib  # type: ignore[attr-defined]
+        d._saved = 0  # type: ignore[attr-defined]
+        d._closed = 0  # type: ignore[attr-defined]
+        d._in_window = False  # type: ignore[attr-defined]
+        d.save_design = lambda: setattr(d, "_saved", d._saved + 1)  # type: ignore[attr-defined]
+        d.close_design = lambda: setattr(d, "_closed", d._closed + 1)  # type: ignore[attr-defined]
+        created_cells[cell] = d
+        return d
+
+    def _copy_design(src, dst) -> None:
+        dst.instances["R1"].parameters["R"].value = src.instances["R1"].parameters["R"].value
+
+    rt = _Runtime("de", "vnext_branch_test")
+    rt.namespace["de"] = SimpleNamespace(
+        workspace_is_open=lambda: True,
+        active_workspace=lambda: SimpleNamespace(
+            path="/tmp/fake_wrk",
+            open_library=lambda lib: fake_lib,
+        ),
+        db=SimpleNamespace(Transaction=_FakeTransaction),
+    )
+    fake_win = SimpleNamespace(
+        qwidget=SimpleNamespace(close=lambda: window_closed.__setitem__("count", window_closed["count"] + 1))
+    )
+    rt.namespace["de_app"] = SimpleNamespace(
+        WindowType=SimpleNamespace(LAYOUT_WINDOW=1, SCHEMATIC_WINDOW=2, SYMBOL_WINDOW=3),
+        find_windows_by_type=lambda wt: (
+            [fake_win] if wt == 1 and "coupler_br" in created_cells and created_cells["coupler_br"]._in_window else []
+        ),
+        current_window=lambda: object(),
+        get_design_in_uu_from_window=lambda win: (
+            created_cells["coupler_br"] if win is fake_win else source_design
+        ),
+    )
+    import sys
+
+    fake_db_uu = types.ModuleType("keysight.ads.de.db_uu")
+    fake_db_uu.Transaction = _FakeTransaction
+    fake_db_uu.create_layout = _create_layout
+    fake_db_uu.create_schematic = _create_layout
+    fake_db_uu.copy_design = _copy_design
+    fake_db_uu.DesignMode = SimpleNamespace(READ_ONLY=0, APPEND=1, WRITE=2)
+    fake_db_uu.open_design = lambda cv, mode: (
+        created_cells[cv.split(":")[1]] if mode != fake_db_uu.DesignMode.WRITE else _FakeDesign()
+    )
+    fake_de_pkg = types.ModuleType("keysight.ads.de")
+    fake_de_pkg.db_uu = fake_db_uu
+    fake_ads_pkg = types.ModuleType("keysight.ads")
+    fake_ads_pkg.de = fake_de_pkg
+    fake_keysight_pkg = types.ModuleType("keysight")
+    fake_keysight_pkg.ads = fake_ads_pkg
+    monkeypatch.setitem(sys.modules, "keysight", fake_keysight_pkg)
+    monkeypatch.setitem(sys.modules, "keysight.ads", fake_ads_pkg)
+    monkeypatch.setitem(sys.modules, "keysight.ads.de", fake_de_pkg)
+    monkeypatch.setitem(sys.modules, "keysight.ads.de.db_uu", fake_db_uu)
+    monkeypatch.setattr(rt, "_vnext_open_designs_map", lambda cvs=None: {})
+
+    # 1. Create branch coupler_br -> saves branch only, leaves source untouched, closes non-windowed handle
+    r1 = rt._vnext_live_run(
+        {
+            "branch_name": "coupler_br",
+            "code": "def run(api, context):\n    context['design'].instances['R1'].parameters['R'].value = '35 Ohm'\n    return {'r': '35 Ohm'}\n",
+            "summary": "Create branch coupler_br",
+            "patch_id": "p_br_1",
+        }
+    )
+    assert r1["rollback_mode"] == "delete_branch"
+    assert r1["rollback_scope"] == "atomic_branch"
+    assert source_saved["count"] == 0
+    assert source_design.instances["R1"].parameters["R"].value == "50 Ohm"
+    assert created_cells["coupler_br"]._saved == 1
+    assert created_cells["coupler_br"]._closed == 1
+
+    # 2. Follow-up on same existing branch reuses it (does NOT overwrite or lose R1=35 Ohm)
+    r2 = rt._vnext_live_run(
+        {
+            "branch_name": "coupler_br",
+            "code": "def run(api, context):\n    return {'seen': context['design'].instances['R1'].parameters['R'].value}\n",
+            "summary": "Reuse branch coupler_br",
+            "patch_id": "p_br_2",
+        }
+    )
+    assert r2["program_result"]["seen"] == "35 Ohm"
+
+    # 3. Rollback while branch is open in a GUI window closes window first, then deletes cell
+    created_cells["coupler_br"]._in_window = True
+    monkeypatch.setattr(
+        rt,
+        "_resolve_live_design",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not activate branch window during delete_branch")),
+    )
+    rb = rt._vnext_live_rollback({"patch_id": "p_br_2"})
+    assert rb["rolled_back"] is True
+    assert rb["rollback_mode"] == "delete_branch"
+    assert window_closed["count"] == 1
+    assert deleted_cells == ["coupler_br"]
+
+
+
 
