@@ -301,3 +301,93 @@ def test_select_instance_respects_hpeesof_dir_on_fresh_zero_config_host(
     assert inst2.product_version == "ADS 2027"
 
 
+def test_vnext_live_run_dirty_state_rollback_scope_and_validation_safety(monkeypatch) -> None:
+    import pytest
+    from ads_agent_bridge.addon.AdsAgentBridge.server import ExecutionError
+
+    design = _FakeDesign()
+    read_only_handle = _FakeDesign()
+    read_only_handle._is_read_only_sentinel = True  # type: ignore[attr-defined]
+    rt = _Runtime("de", "vnext_dirty_test")
+
+    modified_flag = {"dirty": 0}
+    rt.namespace["de"] = SimpleNamespace(
+        workspace_is_open=lambda: True,
+        active_workspace=lambda: SimpleNamespace(path="/tmp/fake_wrk"),
+        db=SimpleNamespace(Transaction=_FakeTransaction),
+    )
+    rt.namespace["de_app"] = SimpleNamespace(
+        current_window=lambda: object(),
+        get_design_in_uu_from_window=lambda win: design,
+    )
+    rt.namespace["ael"] = SimpleNamespace(
+        call=SimpleNamespace(
+            de_get_design_context_from_name=lambda cv: {"cv": cv},
+            db_design_is_modified=lambda dc: modified_flag["dirty"],
+        )
+    )
+    monkeypatch.setattr(
+        rt, "_vnext_open_designs_map", lambda cvs=None: {"demo_lib:coupler:layout": read_only_handle}
+    )
+
+    # 1. Clean before patch -> patch_only, no warning, preserves writable GUI design
+    res_clean = rt._vnext_live_run(
+        {
+            "cellview": "demo_lib:coupler:layout",
+            "code": (
+                "def run(api, context):\n"
+                "    d = context['design']\n"
+                "    assert not getattr(d, '_is_read_only_sentinel', False)\n"
+                "    assert context['designs']['demo_lib:coupler:layout'] is d\n"
+                "    d.instances['R1'].parameters['R'].value = '60 Ohm'\n"
+                "    return {'r': '60 Ohm'}\n"
+            ),
+            "summary": "Clean tune R1 to 60 Ohm",
+            "patch_id": "p_clean_1",
+        }
+    )
+    assert res_clean["pre_modified"] is False
+    assert res_clean["rollback_scope"] == "patch_only"
+    assert "rollback_warning" not in res_clean
+    assert design.instances["R1"].parameters["R"].value == "60 Ohm"
+
+    # 2. Already modified before patch -> to_last_disk_save + warning
+    modified_flag["dirty"] = 1
+    res_dirty = rt._vnext_live_run(
+        {
+            "cellview": "demo_lib:coupler:layout",
+            "code": (
+                "def run(api, context):\n"
+                "    context['design'].instances['R1'].parameters['R'].value = '80 Ohm'\n"
+                "    return {'r': '80 Ohm'}\n"
+            ),
+            "summary": "Dirty tune R1 to 80 Ohm",
+            "patch_id": "p_dirty_2",
+        }
+    )
+    assert res_dirty["pre_modified"] is True
+    assert res_dirty["rollback_scope"] == "to_last_disk_save"
+    assert "unsaved edits" in res_dirty["rollback_warning"]
+    assert design.instances["R1"].parameters["R"].value == "80 Ohm"
+
+    # 3. Validation failure while pre_modified=True must NOT call revert_design()
+    with pytest.raises(ExecutionError) as exc_info:
+        rt._vnext_live_run(
+            {
+                "cellview": "demo_lib:coupler:layout",
+                "code": (
+                    "def run(api, context):\n"
+                    "    context['design'].instances['R1'].parameters['R'].value = '90 Ohm'\n"
+                    "    return {'r': '90 Ohm'}\n"
+                ),
+                "validate_code": "def validate(api, context):\n    return {'status': 'failed'}\n",
+                "summary": "Validation fail on dirty design",
+                "patch_id": "p_dirty_fail_3",
+            }
+        )
+    assert exc_info.value.evidence["auto_reverted"] is False
+    assert exc_info.value.evidence["cleanup_skipped_reason"] == "design_had_prior_unsaved_edits"
+    assert design.instances["R1"].parameters["R"].value == "90 Ohm"
+
+
+

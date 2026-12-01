@@ -499,9 +499,11 @@ class _Runtime:
             if (g.get("eda") or "ads") == "ads" and g.get("cellview")
         ]
         designs_map = self._vnext_open_designs_map([*extra_cellviews, *group_cvs])
-        if expected_cellview and expected_cellview in designs_map:
+        if is_inspect and expected_cellview and expected_cellview in designs_map:
             design = designs_map[expected_cellview]
             cellview = expected_cellview
+        elif not is_inspect and design is not None and cellview:
+            designs_map[cellview] = design
 
         source_cellview = cellview
         branched_cell = None
@@ -536,6 +538,14 @@ class _Runtime:
             cellview = target_cv
             designs_map[target_cv] = branch_design
             branched_cell = branch_name
+
+        pre_modified = False
+        if not is_inspect and not branched_cell and design is not None and cellview:
+            ael_mod = self.namespace.get("ael")
+            if ael_mod is not None:
+                with contextlib.suppress(Exception):
+                    dc = ael_mod.call.de_get_design_context_from_name(cellview)
+                    pre_modified = bool(ael_mod.call.db_design_is_modified(dc))
 
         pre_fp = compute_cellview_fingerprint(design) if (not is_inspect and design is not None) else None
         api = SimpleNamespace(
@@ -586,20 +596,37 @@ class _Runtime:
         else:
             rollback_mode = "none"
 
-        def _cleanup_on_failure() -> bool:
+        if rollback_mode == "none":
+            rollback_scope = "none"
+        elif rollback_mode == "delete_branch":
+            rollback_scope = "atomic_branch"
+        elif rollback_mode == "revert_unsaved" and pre_modified:
+            rollback_scope = "to_last_disk_save"
+        else:
+            rollback_scope = "patch_only"
+
+        rollback_warning = (
+            "Design already had unsaved edits before this patch; Revert reloads from the last disk save and will discard prior unsaved edits too."
+            if rollback_scope == "to_last_disk_save"
+            else None
+        )
+
+        def _cleanup_on_failure() -> tuple[bool, str | None]:
             if rollback_mode == "transaction":
                 with contextlib.suppress(Exception):
                     design.undo()
-                    return True
+                    return True, None
             elif rollback_mode == "revert_unsaved":
+                if pre_modified:
+                    return False, "design_had_prior_unsaved_edits"
                 with contextlib.suppress(Exception):
                     design.revert_design()
-                    return True
+                    return True, None
             elif rollback_mode == "delete_branch" and branched_cell is not None:
                 with contextlib.suppress(Exception):
                     design.library.delete_cell(branched_cell)
-                    return True
-            return False
+                    return True, None
+            return False, None
 
         validation_result = None
         if isinstance(validate_code, str) and validate_code.strip():
@@ -608,16 +635,19 @@ class _Runtime:
                 val_program, api, context, entrypoint="validate", max_output_bytes=max_out
             )
             if validation_result.get("status") != "passed":
-                auto_reverted = _cleanup_on_failure()
+                auto_reverted, skip_reason = _cleanup_on_failure()
+                evidence: dict[str, Any] = {
+                    "program_result": program_result,
+                    "validation_result": validation_result,
+                    "auto_reverted": auto_reverted,
+                }
+                if skip_reason:
+                    evidence["cleanup_skipped_reason"] = skip_reason
                 raise ExecutionError(
                     "validation_failed",
                     "ADS vNext live validation did not pass",
                     phase="validation",
-                    evidence={
-                        "program_result": program_result,
-                        "validation_result": validation_result,
-                        "auto_reverted": auto_reverted,
-                    },
+                    evidence=evidence,
                 )
 
         if not is_inspect and design is not None and rollback_mode != "none":
@@ -629,7 +659,10 @@ class _Runtime:
                 "lib_name": getattr(design, "lib_name", None),
                 "pre_fingerprint": pre_fp,
                 "post_fingerprint": post_fp,
+                "pre_modified": pre_modified,
                 "rollback_mode": rollback_mode,
+                "rollback_scope": rollback_scope,
+                "rollback_warning": rollback_warning,
             }
 
         elapsed_ms = round((time.monotonic() - started) * 1000, 3)
@@ -642,8 +675,11 @@ class _Runtime:
             "pre_fingerprint": pre_fp,
             "post_fingerprint": post_fp,
             "fingerprint_changed": False if is_inspect else (pre_fp != post_fp),
+            "pre_modified": pre_modified,
             "diff_summary": summary,
             "rollback_mode": rollback_mode,
+            "rollback_scope": rollback_scope,
+            **({"rollback_warning": rollback_warning} if rollback_warning else {}),
             "rollback_ready": rollback_mode != "none",
             "program_result": program_result,
             "validation_result": validation_result,
