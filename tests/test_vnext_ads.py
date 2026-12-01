@@ -207,7 +207,9 @@ def test_vnext_live_run_and_transaction_undo_rollback() -> None:
     assert design.instances["R1"].parameters["R"].value == "50 Ohm"
 
 
-def test_vnext_live_run_prefers_transaction_undo_when_design_supports_undo() -> None:
+def test_vnext_live_run_prefers_revert_unsaved_even_when_design_exposes_undo() -> None:
+    from ads_agent_bridge.addon.AdsAgentBridge.server import _error
+
     design = _FakeDesign()
     design.undo = design.revert_design  # type: ignore[attr-defined]
     rt = _Runtime("de", "vnext_tx_undo")
@@ -232,13 +234,14 @@ def test_vnext_live_run_prefers_transaction_undo_when_design_supports_undo() -> 
             "patch_id": "p_tx_undo",
         }
     )
-    assert res["rollback_mode"] == "transaction"
+    assert res["rollback_mode"] == "revert_unsaved"
     assert res["rollback_ready"] is True
     rb = rt._vnext_live_rollback({"patch_id": "p_tx_undo"})
     assert rb["rolled_back"] is True
-    assert rb["rollback_mode"] == "transaction"
+    assert rb["rollback_mode"] == "revert_unsaved"
     assert rb["fingerprint_restored"] is True
     assert design.instances["R1"].parameters["R"].value == "50 Ohm"
+    assert "StopIteration" in _error(StopIteration())["error"]
 
 
 def test_select_vnext_slot_prefers_staged_window_then_matching_workspace() -> None:

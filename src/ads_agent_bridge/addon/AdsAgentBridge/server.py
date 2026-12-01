@@ -196,7 +196,7 @@ def _error(exc: BaseException | str) -> dict[str, Any]:
         "result": None,
         "stdout": "",
         "stderr": "",
-        "error": str(exc),
+        "error": str(exc) or f"{type(exc).__name__}: {exc!r}",
         "failure": facts,
     }
 
@@ -574,7 +574,6 @@ class _Runtime:
             program_result = execute_python(program, api, context, max_output_bytes=max_out)
 
         post_fp = compute_cellview_fingerprint(design) if (not is_inspect and design is not None) else None
-        can_undo = bool(not is_inspect and design is not None and callable(getattr(design, "undo", None)))
         can_revert = bool(
             not is_inspect and design is not None and callable(getattr(design, "revert_design", None))
         )
@@ -582,8 +581,6 @@ class _Runtime:
             rollback_mode = "none"
         elif branched_cell is not None:
             rollback_mode = "delete_branch"
-        elif can_undo and tx_type is not None:
-            rollback_mode = "transaction"
         elif can_revert:
             rollback_mode = "revert_unsaved"
         else:
@@ -1421,7 +1418,7 @@ class _Runtime:
             return {
                 "available": False,
                 "reason": "dds_inventory_failed",
-                "error": str(exc),
+                "error": str(exc) or f"{type(exc).__name__}: {exc!r}",
             }
         result: dict[str, Any] = {"available": True, "open_file_count": len(files)}
         if detail == "full":
