@@ -585,11 +585,101 @@ def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkey
     assert len(captured_plans) == 1
     assert captured_plans[0]["limits"]["timeout_seconds"] == 2400
     assert captured_plans[0]["limits"]["stall_timeout_seconds"] == 600
+    assert captured_plans[0]["scope"]["artifacts"] == ["summary.json"]
+    assert len(captured_plans[0]["scope"]["write_paths"]) == 2
+    assert captured_plans[0]["scope"]["write_paths"][1].endswith("_patch_ads_budget_artifacts")
 
     p_sp = _parse_ads_progress("Running hpeesofsim SP1 75.0%\n", "", "run")
     assert p_sp["phase"] == "simulating"
     assert "SP1" in p_sp["detail"]
     assert "75.0%" in p_sp["detail"]
+
+
+def test_ads_helpers_progress_path_rewrite_and_dataset_summary(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from ads_agent_bridge.helpers import AdsCopySolveHelpers, summarize_dataset_blocks
+    from ads_agent_bridge.native_program import _rewrite_stage_paths, _tail_ads_solver_progress
+
+    # 1. emit_progress + log tailing
+    prog_file = tmp_path / "progress.json"
+    helpers = AdsCopySolveHelpers(SimpleNamespace(), {"workspace": str(tmp_path)}, progress_file=prog_file)
+    helpers.emit_progress("simulating", "Running hpeesofsim on demo_lib:cell:schematic")
+    assert json.loads(prog_file.read_text(encoding="utf-8"))["phase"] == "simulating"
+
+    sim_log = tmp_path / "stage" / "data" / "sim.log"
+    sim_log.parent.mkdir(parents=True)
+    sim_log.write_text("Running hpeesofsim HB1 82.0%\n", encoding="utf-8")
+    merged = _tail_ads_solver_progress(tmp_path / "stage", prog_file, "run")
+    assert merged is not None
+    assert "HB1" in merged["detail"]
+    assert "82.0%" in merged["detail"]
+
+    # 2. _rewrite_stage_paths
+    rewritten = _rewrite_stage_paths(
+        {"ds": str(tmp_path / ".ads-native-stage-1" / "ws" / "data" / "a.ds")},
+        [(str(tmp_path / ".ads-native-stage-1" / "ws"), str(tmp_path / "ws_patch_1"))],
+    )
+    assert rewritten["ds"] == str(tmp_path / "ws_patch_1" / "data" / "a.ds")
+
+    # 3. summarize_dataset_blocks converts complex S-params & reset_index() freq column
+    class _FakeRow:
+        def __init__(self, d):
+            self._d = d
+
+        def __getitem__(self, k):
+            return self._d[k]
+
+    class _FakeIloc:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def __getitem__(self, idx):
+            return self._rows[idx]
+
+    class _FakeFrame:
+        def __init__(self) -> None:
+            self.columns = ["freq", "S[1,1]", "S[2,1]"]
+            self._rows = [{"freq": 2.4e9, "S[1,1]": complex(0.1, -0.1), "S[2,1]": complex(0.8, 0.0)}]
+            self.iloc = _FakeIloc(self._rows)
+
+        def reset_index(self):
+            return self
+
+        def __len__(self):
+            return len(self._rows)
+
+    class _FakeBlock:
+        def to_dataframe(self):
+            return _FakeFrame()
+
+    class _FakeDataset:
+        varblock_names = ["SP1.SP"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def __getitem__(self, name):
+            return _FakeBlock()
+
+    fake_ds_mod = types.ModuleType("keysight.ads.dataset")
+    fake_ds_mod.open = lambda _p: _FakeDataset()  # type: ignore[attr-defined]
+    fake_ads_mod = sys.modules.get("keysight.ads") or types.ModuleType("keysight.ads")
+    fake_ads_mod.dataset = fake_ds_mod  # type: ignore[attr-defined]
+    fake_keysight = sys.modules.get("keysight") or types.ModuleType("keysight")
+    fake_keysight.ads = fake_ads_mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "keysight", fake_keysight)
+    monkeypatch.setitem(sys.modules, "keysight.ads", fake_ads_mod)
+    monkeypatch.setitem(sys.modules, "keysight.ads.dataset", fake_ds_mod)
+
+    ds_summary = summarize_dataset_blocks(tmp_path / "out.ds")
+    assert ds_summary["varblocks"] == ["SP1.SP"]
+    row0 = ds_summary["blocks"]["SP1.SP"]["preview"][0]
+    assert row0["freq"] == 2.4e9
+    assert row0["S[2,1]"]["real"] == 0.8
+    assert row0["S[2,1]"]["mag_db"] < 0
 
 
 

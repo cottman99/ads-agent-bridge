@@ -8,6 +8,8 @@ import re
 import shutil
 import time
 import uuid
+from collections.abc import Sequence
+from contextlib import suppress
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,23 @@ from .config import select_instance
 from .design_plan import _environment, _result, workspace_fingerprint
 
 _RUNTIMES = {"de": "ads.python.de", "dds": "ads.python.dds"}
+
+
+def _rewrite_stage_paths(obj: Any, replacements: Sequence[tuple[str, str]]) -> Any:
+    """Recursively replace temporary staging paths with promoted final paths in JSON values."""
+    if not replacements:
+        return obj
+    if isinstance(obj, str):
+        updated = obj
+        for src, dst in replacements:
+            if src and dst and src in updated:
+                updated = updated.replace(src, dst)
+        return updated
+    if isinstance(obj, list):
+        return [_rewrite_stage_paths(item, replacements) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _rewrite_stage_paths(v, replacements) for k, v in obj.items()}
+    return obj
 
 
 def _parse_ads_progress(stdout_tail: str, stderr_tail: str, entrypoint: str) -> dict[str, Any]:
@@ -53,6 +72,54 @@ def _parse_ads_progress(stdout_tail: str, stderr_tail: str, entrypoint: str) -> 
             detail = line[:120]
             break
     return {"phase": phase, "detail": detail}
+
+
+def _tail_ads_solver_progress(
+    stage_root: Path | None, progress_file: Path | None, entrypoint: str
+) -> dict[str, Any] | None:
+    """Read structured preflight/progress JSON and newest ADS simulator log tail under stage_root."""
+    prog_data: dict[str, Any] = {}
+    if progress_file is not None and progress_file.is_file():
+        with suppress(Exception):
+            loaded = json.loads(progress_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                prog_data = loaded
+
+    log_parsed: dict[str, Any] = {}
+    if stage_root is not None and stage_root.is_dir():
+        newest_mtime = -1.0
+        newest_log: Path | None = None
+        with suppress(Exception):
+            for cand in stage_root.rglob("*.log"):
+                if not cand.is_file() or cand.name == "invocation.log":
+                    continue
+                st = cand.stat()
+                if st.st_mtime > newest_mtime:
+                    newest_mtime = st.st_mtime
+                    newest_log = cand
+        if newest_log is not None:
+            with suppress(Exception):
+                with newest_log.open("rb") as fh:
+                    fh.seek(0, 2)
+                    size = fh.tell()
+                    fh.seek(max(0, size - 4096))
+                    tail = fh.read(4096).decode("utf-8", errors="replace")
+                log_parsed = _parse_ads_progress(tail, "", entrypoint)
+
+    explicit_detail = str(prog_data.get("detail") or "").strip()
+    log_detail = str(log_parsed.get("detail") or "").strip()
+    phase = str(prog_data.get("phase") or log_parsed.get("phase") or "").strip()
+    if log_parsed.get("phase") == "simulating" and "%" in log_detail and explicit_detail:
+        detail = f"{explicit_detail} | {log_detail}"[:140]
+        phase = "simulating"
+    else:
+        detail = (log_detail if (not explicit_detail or (log_parsed.get("phase") == "simulating" and "%" in log_detail)) else explicit_detail)[:140]
+    if not phase and not detail:
+        return None
+    out: dict[str, Any] = {"phase": phase or "running"}
+    if detail:
+        out["detail"] = detail
+    return out
 
 
 def _instance_version_selectors(instance: Any) -> set[str]:
@@ -149,13 +216,19 @@ def _run_program(
         }
     )
 
+    progress_file = Path(str(context["progress_file"])) if context.get("progress_file") else None
+
     def _on_progress(raw: dict[str, Any]) -> None:
+        solver_prog = _tail_ads_solver_progress(stage_root, progress_file, entrypoint)
         parsed = _parse_ads_progress(
             raw.get("stdout_tail", ""), raw.get("stderr_tail", ""), entrypoint
         )
+        merged = dict(parsed)
+        if solver_prog is not None:
+            merged.update({k: v for k, v in solver_prog.items() if v})
         emit_progress(
             {
-                **parsed,
+                **merged,
                 "elapsed_seconds": raw.get("elapsed_seconds", 0.0),
                 "idle_seconds": raw.get("idle_seconds", 0.0),
             }
@@ -258,6 +331,7 @@ def execute_native_program(
             "profile": str(selectors["profile"]),
             "version": selected_version,
             "artifact_root": str(staged_artifacts),
+            "progress_file": str(stage_root / "progress.json"),
             "effect": effect,
             "mode": "background",
         }
@@ -323,6 +397,45 @@ def execute_native_program(
                     "validation": validation_result,
                 },
             )
+        replacements: list[tuple[str, str]] = []
+        if output is not None:
+            replacements.append((str(staged_workspace), str(output)))
+            if final_artifacts is not None:
+                replacements.append((str(staged_artifacts), str(final_artifacts)))
+            replacements.append((str(stage_root), str(output.parent)))
+        program_result = _rewrite_stage_paths(program_result, replacements)
+        validation_result = _rewrite_stage_paths(validation_result, replacements)
+
+        if replacements:
+            for item in staged_artifacts.iterdir():
+                if item.is_file() and item.suffix.lower() == ".json" and item.stat().st_size < 2_097_152:
+                    with suppress(Exception):
+                        text = item.read_text(encoding="utf-8")
+                        rewritten = text
+                        for src_p, dst_p in replacements:
+                            if src_p and dst_p:
+                                rewritten = rewritten.replace(src_p, dst_p)
+                        if rewritten != text:
+                            item.write_text(rewritten, encoding="utf-8")
+
+        promoted_art_str = str(final_artifacts or staged_artifacts)
+        artifact_files = sorted(
+            f.name for f in staged_artifacts.iterdir() if f.is_file() and f.name != "summary.json"
+        )
+        summary_payload = {
+            "program_id": plan["program_id"],
+            "runtime": plan["runtime"],
+            "output_workspace": str(output) if output else str(source),
+            "artifact_root": promoted_art_str,
+            "files": [*artifact_files, "summary.json"],
+            "program_result": program_result,
+            "validation_result": validation_result,
+        }
+        (staged_artifacts / "summary.json").write_text(
+            json.dumps(summary_payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
         for relative in plan["validation"]["required_artifacts"]:
             if not (staged_artifacts / relative).is_file():
                 raise RuntimeError(f"ADS native program required artifact is missing: {relative}")
@@ -349,6 +462,11 @@ def execute_native_program(
             "source_fingerprint": source_before,
             "output_fingerprint": output_fingerprint,
             "output_workspace": output.name if redact_paths else str(output),
+            "artifact_root": (
+                (final_artifacts.name if redact_paths else str(final_artifacts))
+                if final_artifacts
+                else (staged_artifacts.name if redact_paths else str(staged_artifacts))
+            ),
             "program_result": program_result,
             "validation_result": validation_result,
             "fresh_process": True,

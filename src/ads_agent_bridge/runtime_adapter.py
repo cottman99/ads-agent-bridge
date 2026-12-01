@@ -1678,6 +1678,7 @@ class _AdsAdapterBase:
             instance = select_instance(request.target.get("instance"))
             version = str(instance.product_version or instance.year)
             output_dir = source.parent / f"{source.name}_{patch_id}"
+            artifact_output = source.parent / f"{source.name}_{patch_id}_artifacts"
             fp = workspace_fingerprint(source)
             val_source = (
                 str(validate_code)
@@ -1698,8 +1699,8 @@ class _AdsAdapterBase:
                         "profile": profile,
                     },
                     "read_paths": [str(source)],
-                    "write_paths": [str(output_dir)],
-                    "artifacts": [],
+                    "write_paths": [str(output_dir), str(artifact_output)],
+                    "artifacts": ["summary.json"],
                 },
                 "transaction": {
                     "strategy": "adapter_staging",
@@ -1709,7 +1710,7 @@ class _AdsAdapterBase:
                 },
                 "validation": {
                     "program": {"language": "python", "source": val_source},
-                    "required_artifacts": [],
+                    "required_artifacts": ["summary.json"],
                 },
                 "limits": {
                     "timeout_seconds": max(
@@ -1735,18 +1736,21 @@ class _AdsAdapterBase:
                 redact_paths=False,
                 admission=context.admission,
             )
+            promoted_art = str(result.get("artifact_root") or artifact_output)
             return AdapterResult(
                 status="passed",
                 result={
                     "state": "passed",
                     "patch_id": patch_id,
                     "workspace": str(output_dir),
+                    "output_workspace": str(output_dir),
+                    "artifact_root": promoted_art,
                     "diff_summary": summary,
                     "rollback_mode": "none",
                     "rollback_ready": False,
                     "program_result": result.get("program_result"),
                     "validation_result": result.get("validation_result"),
-                    "evidence_paths": [str(output_dir)],
+                    "evidence_paths": [str(output_dir), promoted_art],
                 },
             )
 
@@ -1834,6 +1838,8 @@ class _AdsAdapterBase:
                 "metrics": inner_data.get("metrics"),
                 "artifacts": (result_envelope.get("result") or {}).get("artifacts", []),
                 "evidence_paths": inner_data.get("evidence_paths") or [],
+                **({"output_workspace": inner_data["output_workspace"]} if inner_data.get("output_workspace") else {}),
+                **({"artifact_root": inner_data["artifact_root"]} if inner_data.get("artifact_root") else {}),
                 "program_result": inner_data.get("program_result"),
                 "validation_result": inner_data.get("validation_result"),
                 "rollback_mode": inner_data.get("rollback_mode", "none"),
