@@ -449,6 +449,7 @@ class _Runtime:
             "display": os.environ.get("DISPLAY"),
             "workspace": workspace,
             "cellview": cellview,
+            "open_cellviews": sorted(designs_map.keys()),
         }
         for cv, d in designs_map.items():
             try:

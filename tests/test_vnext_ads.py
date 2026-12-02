@@ -682,6 +682,50 @@ def test_ads_helpers_progress_path_rewrite_and_dataset_summary(tmp_path: Path, m
     assert row0["S[2,1]"]["mag_db"] < 0
 
 
+def test_sdk_docs_indexes_ads_helpers_and_context_manifest_scan(tmp_path: Path) -> None:
+    from ads_agent_bridge import sdk_docs
+    from ads_agent_bridge.runtime_adapter import _AdsAdapterBase
+    from eda_bridge_runtime.source_symbols import describe_symbols
+
+    # 1. sdk_docs includes helpers.py (verified via describe_symbols + module root inspection)
+    dummy_inst = SimpleNamespace(install_root=str(tmp_path), product_version="2027")
+    res_docs = sdk_docs.describe(dummy_inst, "run_schematic_sim", limit=5)
+    assert res_docs["status"] in {"ready", "partial"}
+    assert any(r["name"] == "run_schematic_sim" for r in res_docs["results"])
+
+    # 2. _scan_ads_workspace_manifest lists local lib cellviews, decodes OA %Upper names, excludes PDKs
+    ws = tmp_path / "Sample_wrk"
+    lib = ws / "sample_lib"
+    (lib / "%Amp" / "schematic").mkdir(parents=True)
+    (lib / "%Amp" / "schematic" / "schematic.oa").write_text("", encoding="utf-8")
+    (lib / "%Amp" / "layout").mkdir(parents=True)
+    (lib / "%Amp" / "layout" / "layout.oa").write_text("", encoding="utf-8")
+    ext_pdk = tmp_path / "ext_pdk_lib"
+    (ext_pdk / "nmos" / "symbol").mkdir(parents=True)
+    (ext_pdk / "nmos" / "symbol" / "symbol.oa").write_text("", encoding="utf-8")
+    (ws / "lib.defs").write_text(
+        "DEFINE sample_lib ./sample_lib\n"
+        f"DEFINE ext_pdk_lib {ext_pdk}\n",
+        encoding="utf-8",
+    )
+
+    manifest = _AdsAdapterBase._scan_ads_workspace_manifest(
+        str(ws), open_cellviews=["sample_lib:Amp:schematic"], limit=40
+    )
+    assert manifest["libraries"] == ["sample_lib"]
+    assert manifest["cellviews"] == ["sample_lib:Amp:layout", "sample_lib:Amp:schematic"]
+    assert manifest["open_cellviews"] == ["sample_lib:Amp:schematic"]
+    assert manifest["truncated"] is False
+
+    # _attach_vnext_manifest leaves data untouched when include_manifest=False
+    adapter = _AdsAdapterBase()
+    base_data = {"active_session": {"workspace": str(ws), "cellview": "sample_lib:Amp:schematic"}}
+    unchanged = adapter._attach_vnext_manifest(base_data, include_manifest=False)
+    assert "design_manifest" not in unchanged["active_session"]
+    with_manifest = adapter._attach_vnext_manifest(base_data, include_manifest=True)
+    assert with_manifest["active_session"]["design_manifest"]["cellviews"] == manifest["cellviews"]
+
+
 
 
 

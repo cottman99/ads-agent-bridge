@@ -1517,6 +1517,122 @@ class _AdsAdapterBase:
         pool.sort(key=lambda s: str(s.get("started_at") or ""), reverse=True)
         return str(pool[0]["slot"])
 
+    @staticmethod
+    def _scan_ads_workspace_manifest(
+        workspace_path: str,
+        *,
+        open_cellviews: list[str] | None = None,
+        limit: int = 40,
+    ) -> dict[str, Any]:
+        ws = Path(workspace_path)
+        manifest: dict[str, Any] = {
+            "workspace": str(ws),
+            "libraries": [],
+            "cellviews": [],
+            "truncated": False,
+        }
+        if isinstance(open_cellviews, list):
+            manifest["open_cellviews"] = [str(cv) for cv in open_cellviews if cv]
+        if not ws.is_dir():
+            return manifest
+
+        ws_resolved = ws.resolve()
+        lib_dirs: list[tuple[str, Path]] = []
+        seen_libs: set[str] = set()
+        lib_defs = ws / "lib.defs"
+        if lib_defs.is_file():
+            try:
+                for raw_line in lib_defs.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or line.startswith("--"):
+                        continue
+                    parts = line.split(None, 2)
+                    if len(parts) < 3 or parts[0].upper() not in {"DEFINE", "SOFTDEFINE"}:
+                        continue
+                    lib_name = parts[1].strip()
+                    raw_path = parts[2].strip().strip('"').strip("'")
+                    if not raw_path or raw_path.startswith("$"):
+                        continue
+                    cand = Path(raw_path)
+                    if not cand.is_absolute():
+                        cand = (ws / cand).resolve()
+                    else:
+                        cand = cand.resolve()
+                    try:
+                        cand.relative_to(ws_resolved)
+                    except ValueError:
+                        # Exclude external PDK / read-only reference libraries outside workspace.
+                        continue
+                    if cand.is_dir() and lib_name not in seen_libs:
+                        seen_libs.add(lib_name)
+                        lib_dirs.append((lib_name, cand))
+            except OSError:
+                pass
+
+        if not lib_dirs:
+            try:
+                for child in sorted(ws.iterdir(), key=lambda p: p.name.casefold()):
+                    if child.is_dir() and child.name.endswith("_lib") and child.name not in seen_libs:
+                        seen_libs.add(child.name)
+                        lib_dirs.append((child.name, child))
+            except OSError:
+                pass
+
+        import re
+
+        def _decode_oa_name(raw_name: str) -> str:
+            # OpenAccess POSIX directory names escape uppercase letters as '%X' and '%' as '%%'.
+            return re.sub(r"%([A-Z%])", r"\1", raw_name)
+
+        manifest["libraries"] = [name for name, _ in lib_dirs[:limit]]
+        cellviews: list[str] = []
+        view_markers = ("schematic.oa", "layout.oa", "symbol.oa", "master.tag")
+        for lib_name, lib_dir in lib_dirs:
+            try:
+                cells = sorted(
+                    (p for p in lib_dir.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                    key=lambda p: p.name.casefold(),
+                )
+            except OSError:
+                continue
+            for cell_dir in cells:
+                cell_name = _decode_oa_name(cell_dir.name)
+                try:
+                    views = sorted(
+                        (p for p in cell_dir.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                        key=lambda p: p.name.casefold(),
+                    )
+                except OSError:
+                    continue
+                for view_dir in views:
+                    if not any((view_dir / marker).exists() for marker in view_markers):
+                        continue
+                    view_name = _decode_oa_name(view_dir.name)
+                    cellviews.append(f"{lib_name}:{cell_name}:{view_name}")
+                    if len(cellviews) >= limit:
+                        manifest["truncated"] = True
+                        manifest["cellviews"] = cellviews
+                        return manifest
+        manifest["cellviews"] = cellviews
+        return manifest
+
+    def _attach_vnext_manifest(
+        self, data: dict[str, Any], *, include_manifest: bool
+    ) -> dict[str, Any]:
+        if not include_manifest:
+            return data
+        active = data.get("active_session")
+        if not isinstance(active, dict):
+            return data
+        ws = str(active.get("workspace") or "").strip()
+        if not ws:
+            return data
+        updated_active = dict(active)
+        updated_active["design_manifest"] = self._scan_ads_workspace_manifest(
+            ws, open_cellviews=updated_active.get("open_cellviews")
+        )
+        return {**data, "active_session": updated_active}
+
     def _execute_vnext_context(
         self,
         request,
@@ -1537,7 +1653,9 @@ class _AdsAdapterBase:
         except Exception:
             version = ""
 
-        dismissed = list((request.payload or {}).get("dismissed_origin_ids") or [])
+        payload = request.payload or {}
+        include_manifest = bool(payload.get("include_manifest"))
+        dismissed = list(payload.get("dismissed_origin_ids") or [])
         probed = self._probe_live_vnext_sessions(profile)
         live_sessions = [
             {k: v for k, v in item.items() if k != "_context"} for item in probed
@@ -1545,8 +1663,8 @@ class _AdsAdapterBase:
         selected_slot = self._select_vnext_slot(
             slot,
             profile,
-            workspace=request.payload.get("workspace"),
-            cellview=request.payload.get("cellview"),
+            workspace=payload.get("workspace"),
+            cellview=payload.get("cellview"),
             probed=probed,
         )
         if selected_slot is not None:
@@ -1567,6 +1685,7 @@ class _AdsAdapterBase:
                 if version:
                     data["version"] = version
                 data["live_sessions"] = live_sessions
+                data = self._attach_vnext_manifest(data, include_manifest=include_manifest)
                 return AdapterResult(status="passed", result=data)
             try:
                 ctx_args = {"dismissed_origin_ids": dismissed} if dismissed else {}
@@ -1576,6 +1695,7 @@ class _AdsAdapterBase:
                     if version:
                         data["version"] = version
                     data["live_sessions"] = live_sessions
+                    data = self._attach_vnext_manifest(data, include_manifest=include_manifest)
                     return AdapterResult(status="passed", result=data)
             except Exception:
                 pass
