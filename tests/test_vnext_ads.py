@@ -726,6 +726,57 @@ def test_sdk_docs_indexes_ads_helpers_and_context_manifest_scan(tmp_path: Path) 
     assert with_manifest["active_session"]["design_manifest"]["cellviews"] == manifest["cellviews"]
 
 
+def test_ads_remote_staging_queue_immutable_refs_and_copy_intent(tmp_path) -> None:
+    import sys
+    from pathlib import Path
+
+    addon_dir = Path(__file__).resolve().parents[1] / "src" / "ads_agent_bridge" / "addon" / "AdsAgentBridge"
+    sys.path.insert(0, str(addon_dir))
+    import context as ads_ctx  # type: ignore[import-not-found]
+    import context_ui as ads_ui  # type: ignore[import-not-found]
+
+    q = ads_ctx.RemoteStagingQueue(eda="ads", path=tmp_path / "queue.json")
+    r1 = q.upsert_group(
+        {
+            "workspace": "/tmp/ws",
+            "cellview": "my_lib:Amp:layout",
+            "selection": [{"id": "C1"}, {"id": "L1"}],
+            "note": "Check matching",
+            "copy_intent": "single",
+        }
+    )
+    assert r1["group"]["ref_id"] == "S1"
+    assert r1["batch"]["copy_intent"] == "single"
+    assert r1["batch"]["copy_seq"] == 1
+
+    mgr = ads_ui.ContextUi.__new__(ads_ui.ContextUi)
+    assert mgr._format_batch_clipboard(r1["batch"], intent="single") == "[@eda:S1 Amp:layout/C1,L1] Check matching"
+
+    r2 = q.upsert_group(
+        {
+            "workspace": "/tmp/ws",
+            "cellview": "my_lib:Amp:schematic",
+            "selection": [{"id": "R1"}],
+            "note": "",
+            "copy_intent": "none",
+        }
+    )
+    assert r2["group"]["ref_id"] == "S2"
+    assert r2["batch"]["copy_seq"] == 1
+
+    disp = q.dispatch(copy_intent="batch")
+    assert disp["copy_intent"] == "batch"
+    assert disp["copy_seq"] == 2
+    batch_clip = mgr._format_batch_clipboard(disp, intent="batch")
+    assert "[@eda:S1 Amp:layout/C1,L1] Check matching" in batch_clip
+    assert "[@eda:S2 Amp:schematic/R1]" in batch_clip
+    assert "eda.context(refs=" in batch_clip
+
+    cleared = q.clear()
+    assert cleared["groups"] == []
+    assert cleared["ref_seq"] == 2
+
+
 
 
 

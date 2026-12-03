@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 
 try:
     from PySide6 import QtWidgets
@@ -154,31 +155,52 @@ class ContextUi:
         self._de_menus = []
         self._de_app = None
 
-    def _format_batch_clipboard(self, snap: dict) -> str:
+    def _format_selection_handle(self, g: dict, *, include_note: bool = False) -> str:
+        ref_id = str(g.get("ref_id") or g.get("label") or "S1").strip()
+        cv = str(g.get("cellview") or "ads").strip()
+        if cv.count(":") >= 2:
+            _lib, cell, view = cv.split(":", 2)
+            short_cv = f"{cell}:{view}" if cell or view else cv
+        else:
+            short_cv = cv
+        sel = g.get("selection") or []
+        sel_part = ""
+        if len(sel) > 3:
+            sel_part = f"{len(sel)}objs"
+        elif sel:
+            names = [
+                str(s.get("id") or s.get("name") or s.get("type") or "").strip() for s in sel[:3]
+            ]
+            sel_part = ",".join(n for n in names if n)
+        target = f"{short_cv}/{sel_part}" if sel_part else short_cv
+        if len(target) > 56:
+            target = target[:55] + "…"
+        handle = f"[@eda:{ref_id} {target}]"
+        if include_note:
+            note = str(g.get("note") or "").strip()
+            if note:
+                return f"{handle} {note}"
+        return handle
+
+    def _format_batch_clipboard(self, snap: dict, *, intent: str = "batch") -> str:
         groups = snap.get("groups") or []
         if not groups:
             return ""
-        parts = []
-        for g in groups:
-            sel = g.get("selection") or []
-            names = [str(s.get("id") or s.get("name") or s.get("type") or "") for s in sel[:6]]
-            sel_desc = ",".join(n for n in names if n) or "active design"
-            note = str(g.get("note") or "").strip()
-            parts.append(
-                f"{g.get('label', 'Group')} ({g.get('cellview', '')} [{sel_desc}])"
-                + (f": {note}" if note else "")
-            )
-        return (
-            f"[EDA Staged Batch {snap.get('batch_id', '')} | ADS]\n"
-            + "\n".join(f"- {p}" for p in parts)
-            + "\n(Call eda.context to inspect exact geometry & fingerprints.)"
+        if intent == "single":
+            last = groups[-1]
+            return self._format_selection_handle(last, include_note=bool(last.get("note")))
+        lines = [self._format_selection_handle(g, include_note=True) for g in groups]
+        refs = [str(g.get("ref_id") or g.get("label") or "").strip() for g in groups if g.get("ref_id") or g.get("label")]
+        lines.append(
+            f"(Use eda.context(refs={json.dumps(refs)}) to resolve exact geometry & fingerprints.)"
         )
+        return "\n".join(lines)
 
     def _dispatch_current_batch(self) -> None:
         if self.staging is None or self.staging.count() <= 0:
             return
-        self.staging.dispatch()
-        clip_text = self._format_batch_clipboard(self.staging.snapshot())
+        snap = self.staging.dispatch(copy_intent="batch")
+        clip_text = self._format_batch_clipboard(snap, intent="batch")
         if clip_text:
             with contextlib.suppress(Exception):
                 app = QtWidgets.QApplication.instance()
@@ -224,8 +246,8 @@ class ContextUi:
         else:
             summary_text = f"active design · {cellview}"
 
-        def _stage(note_text: str):
-            self.staging.upsert_group(
+        def _stage(note_text: str, *, copy_intent: str = "single"):
+            up = self.staging.upsert_group(
                 {
                     "eda": "ads",
                     "workspace": workspace,
@@ -234,14 +256,16 @@ class ContextUi:
                     "selection": items,
                     "bbox_uu": selection_info.get("bbox_uu"),
                     "note": note_text,
+                    "copy_intent": copy_intent,
                 }
             )
-            clip_text = self._format_batch_clipboard(self.staging.snapshot())
-            if clip_text:
-                self._copy_text(clip_text)
+            if copy_intent in ("single", "batch"):
+                clip_text = self._format_batch_clipboard(up["batch"], intent=copy_intent)
+                if clip_text:
+                    self._copy_text(clip_text)
 
         def _dispatch(note_text: str):
-            _stage(note_text)
+            _stage(note_text, copy_intent="none")
             self._dispatch_current_batch()
 
         def _remove_group(group_id: str):

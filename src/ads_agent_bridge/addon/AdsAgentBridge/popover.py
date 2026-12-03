@@ -329,13 +329,21 @@ class AnnotationPopover(QtWidgets.QDialog):
         cancel_btn = QtWidgets.QPushButton("ESC 取消")
         cancel_btn.setProperty("class", "ak-btn")
         cancel_btn.clicked.connect(self.reject)
-        stage_btn = QtWidgets.QPushButton("ENTER 加入队列")
+        quiet_btn = QtWidgets.QPushButton("+ 暂存")
+        quiet_btn.setProperty("class", "ak-btn")
+        quiet_btn.clicked.connect(lambda: self._handle_stage(copy_intent="none"))
+        batch_btn = QtWidgets.QPushButton("CTRL+ENTER 整批")
+        batch_btn.setProperty("class", "ak-btn")
+        batch_btn.clicked.connect(self._handle_dispatch)
+        stage_btn = QtWidgets.QPushButton("ENTER 复制本条")
         stage_btn.setObjectName("btn-dispatch")
         stage_btn.setProperty("class", "ak-btn")
         stage_btn.setDefault(True)
-        stage_btn.clicked.connect(self._handle_stage)
+        stage_btn.clicked.connect(lambda: self._handle_stage(copy_intent="single"))
 
         buttons.addWidget(cancel_btn)
+        buttons.addWidget(quiet_btn)
+        buttons.addWidget(batch_btn)
         buttons.addWidget(stage_btn)
         body.addLayout(buttons)
 
@@ -416,9 +424,12 @@ class AnnotationPopover(QtWidgets.QDialog):
         except Exception:
             pass
 
-    def _handle_stage(self) -> None:
+    def _handle_stage(self, copy_intent: str = "single") -> None:
         note = self.note_edit.toPlainText().strip()
-        self._on_stage(note)
+        try:
+            self._on_stage(note, copy_intent=copy_intent)
+        except TypeError:
+            self._on_stage(note)
         self.accept()
 
     def _handle_dispatch(self) -> None:

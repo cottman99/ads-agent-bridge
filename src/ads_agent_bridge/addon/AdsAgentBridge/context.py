@@ -859,7 +859,7 @@ class RemoteStagingQueue:
         self.path = Path(path) if path is not None else shared_host_queue_path()
         self._lock = threading.RLock()
 
-    def _fresh_batch(self, *, seq: int = 1, revision: int = 0):
+    def _fresh_batch(self, *, seq: int = 1, revision: int = 0, ref_seq: int = 0, copy_seq: int = 0):
         now = _utc_now()
         day = _datetime.datetime.now(_datetime.timezone.utc).strftime("%Y%m%d")
         return {
@@ -868,6 +868,8 @@ class RemoteStagingQueue:
             "state": "collecting",
             "global_note": "",
             "groups": [],
+            "ref_seq": ref_seq,
+            "copy_seq": copy_seq,
             "revision": revision,
             "created_at": now,
             "updated_at": now,
@@ -881,6 +883,8 @@ class RemoteStagingQueue:
                 if isinstance(data, dict) and isinstance(data.get("groups"), list):
                     data.setdefault("schema_version", 1)
                     data.setdefault("global_note", "")
+                    data.setdefault("ref_seq", 0)
+                    data.setdefault("copy_seq", 0)
                     data.setdefault("revision", 0)
                     return data
             except (OSError, ValueError):
@@ -925,8 +929,15 @@ class RemoteStagingQueue:
                 f"ads_{len(groups) + 1}_{hashlib.sha256(now.encode('utf-8')).hexdigest()[:6]}"
             )
             idx = next((i for i, g in enumerate(groups) if g.get("group_id") == group_id), None)
+            ref_seq = int(batch.get("ref_seq") or 0)
+            if idx is not None and groups[idx].get("ref_id"):
+                ref_id = str(groups[idx]["ref_id"])
+            else:
+                ref_seq += 1
+                ref_id = f"S{ref_seq}"
             record = {
                 "group_id": group_id,
+                "ref_id": ref_id,
                 "label": f"#{idx + 1 if idx is not None else len(groups) + 1}",
                 "eda": self.eda,
                 "workspace": str(data.get("workspace") or ""),
@@ -943,13 +954,21 @@ class RemoteStagingQueue:
             else:
                 groups.append(record)
             batch["groups"] = groups
+            batch["ref_seq"] = ref_seq
             batch["state"] = "collecting"
             batch["dispatched_at"] = None
             batch["updated_at"] = now
+            eff_intent = str(data.get("copy_intent") or "").strip().lower()
+            if eff_intent in ("single", "batch"):
+                batch["copy_intent"] = eff_intent
+                batch["copy_requested_at"] = now
+                batch["copy_seq"] = int(batch.get("copy_seq") or 0) + 1
+            elif eff_intent == "none":
+                batch["copy_intent"] = "none"
             self._write_unlocked(batch)
             return {"group": copy.deepcopy(record), "batch": copy.deepcopy(batch)}
 
-    def dispatch(self, global_note=None):
+    def dispatch(self, global_note=None, copy_intent="batch"):
         with self._lock, _queue_flock(self.path):
             batch = self._read_unlocked()
             if not batch["groups"]:
@@ -960,6 +979,11 @@ class RemoteStagingQueue:
             batch["state"] = "dispatched"
             batch["dispatched_at"] = now
             batch["updated_at"] = now
+            eff_intent = str(copy_intent or "batch").strip().lower()
+            if eff_intent in ("single", "batch"):
+                batch["copy_intent"] = eff_intent
+                batch["copy_requested_at"] = now
+                batch["copy_seq"] = int(batch.get("copy_seq") or 0) + 1
             self._write_unlocked(batch)
             return copy.deepcopy(batch)
 
@@ -995,6 +1019,10 @@ class RemoteStagingQueue:
     def clear(self):
         with self._lock, _queue_flock(self.path):
             prev = self._read_unlocked()
-            fresh = self._fresh_batch(revision=int(prev.get("revision") or 0))
+            fresh = self._fresh_batch(
+                revision=int(prev.get("revision") or 0),
+                ref_seq=int(prev.get("ref_seq") or 0),
+                copy_seq=int(prev.get("copy_seq") or 0),
+            )
             self._write_unlocked(fresh)
             return copy.deepcopy(fresh)
