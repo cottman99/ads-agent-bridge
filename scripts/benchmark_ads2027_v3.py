@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-
 ARMS = ("runtime", "official")
 AGENTS = ("codex", "pi")
 CASES = ("K1", "K3", "K6", "E3")
@@ -207,7 +206,9 @@ def preflight(paths: Paths, expected_official_hash: str | None) -> dict[str, Any
     return checks
 
 
-def prepare(paths: Paths, *, runtime_version: str, bridge_version: str, display: str) -> dict[str, Any]:
+def prepare(
+    paths: Paths, *, runtime_version: str, bridge_version: str, display: str
+) -> dict[str, Any]:
     paths.root.mkdir(parents=True, exist_ok=True)
     paths.product_home.mkdir(parents=True, exist_ok=True)
     paths.runtime_home.mkdir(parents=True, exist_ok=True)
@@ -238,7 +239,9 @@ def prepare(paths: Paths, *, runtime_version: str, bridge_version: str, display:
         env=env,
     )
     instances = json.loads(run_checked([str(paths.ads_cli), "instances", "list"], env=env))
-    ads_2027 = next(item for item in instances["instances"] if item["product_version"] == "ADS 2027")
+    ads_2027 = next(
+        item for item in instances["instances"] if item["product_version"] == "ADS 2027"
+    )
     run_checked([str(paths.ads_cli), "docs", "build", "--ads", ads_2027["instance_id"]], env=env)
     registry = paths.runtime_home / "connections.json"
     if registry.exists():
@@ -264,7 +267,11 @@ def prepare(paths: Paths, *, runtime_version: str, bridge_version: str, display:
     return {
         "runtime_version": run_checked([str(paths.runtime_cli), "--version"], env=env),
         "bridge_version": run_checked(
-            [str(paths.runtime_python), "-c", "import importlib.metadata as m;print(m.version('ads-agent-bridge'))"],
+            [
+                str(paths.runtime_python),
+                "-c",
+                "import importlib.metadata as m;print(m.version('ads-agent-bridge'))",
+            ],
             env=env,
         ),
         "ads_instance": ads_2027["instance_id"],
@@ -304,9 +311,15 @@ def output_schema(case_id: str) -> dict[str, Any]:
             "evidence": {"type": "array", "items": {"type": "string"}},
         },
         "required": [
-            "case_id", "workspace", "dataset", "simulation_count",
-            "simulation_completed", "dataset_read_back", "numeric_sample",
-            "gui_launched", "evidence",
+            "case_id",
+            "workspace",
+            "dataset",
+            "simulation_count",
+            "simulation_completed",
+            "dataset_read_back",
+            "numeric_sample",
+            "gui_launched",
+            "evidence",
         ],
     }
 
@@ -333,9 +346,13 @@ def official_config(paths: Paths, display: str, license_value: str) -> str:
     )
 
 
-def install_runtime_codex_profile(paths: Paths, agent_home: Path, env: dict[str, str]) -> list[Path]:
+def install_runtime_codex_profile(
+    paths: Paths, agent_home: Path, env: dict[str, str]
+) -> list[Path]:
     skills_root = agent_home / "skills"
-    runtime_skill = package_path(paths, "eda_bridge_runtime", "pi_eda_runtime/skills/eda-runtime-control")
+    runtime_skill = package_path(
+        paths, "eda_bridge_runtime", "pi_eda_runtime/skills/eda-runtime-control"
+    )
     bridge_skills = package_path(paths, "ads_agent_bridge", "skill_assets")
     selected = []
     for source, name in (
@@ -348,10 +365,21 @@ def install_runtime_codex_profile(paths: Paths, agent_home: Path, env: dict[str,
         selected.append(target / "SKILL.md")
     run_checked(
         [
-            str(paths.runtime_cli), "agent-profile", "codex", "install",
-            "--codex-home", str(agent_home), "--profile-name", "eda-runtime",
-            "--approve-mutations", "--keep-name", "eda-runtime-control",
-            "--keep-name", "ads-agent-bridge", "--keep-name", "ads-kb-docs",
+            str(paths.runtime_cli),
+            "agent-profile",
+            "codex",
+            "install",
+            "--codex-home",
+            str(agent_home),
+            "--profile-name",
+            "eda-runtime",
+            "--approve-mutations",
+            "--keep-name",
+            "eda-runtime-control",
+            "--keep-name",
+            "ads-agent-bridge",
+            "--keep-name",
+            "ads-kb-docs",
         ],
         env=env,
     )
@@ -450,7 +478,7 @@ def event_facts(events: list[dict[str, Any]], agent: str) -> dict[str, Any]:
         return re.sub(r"[^a-z0-9]+", "_", selected).strip("_")[:80] or "tool"
 
     def record_tool_elapsed(call_id: str, finished_ms: Any) -> None:
-        if call_id not in tool_started or not isinstance(finished_ms, (int, float)):
+        if call_id not in tool_started or not isinstance(finished_ms, int | float):
             return
         started_ms, label = tool_started.pop(call_id)
         elapsed = max(0.0, float(finished_ms) - started_ms)
@@ -460,10 +488,10 @@ def event_facts(events: list[dict[str, Any]], agent: str) -> dict[str, Any]:
         if isinstance(value, dict):
             for key, child in value.items():
                 if (key.endswith("_ms") or key.endswith("_seconds")) and isinstance(
-                    child, (int, float)
+                    child, int | float
                 ):
                     timing_ms.setdefault(key, []).append(float(child))
-                elif isinstance(child, (dict, list)):
+                elif isinstance(child, dict | list):
                     collect_timing_object(child)
         elif isinstance(value, list):
             for child in value:
@@ -473,7 +501,7 @@ def event_facts(events: list[dict[str, Any]], agent: str) -> dict[str, Any]:
         if not isinstance(value, dict):
             return
         transport = value.get("client_transport_ms")
-        if isinstance(transport, (int, float)):
+        if isinstance(transport, int | float):
             timing_ms.setdefault("client_transport_ms", []).append(float(transport))
         response = value.get("response")
         if not isinstance(response, dict):
@@ -497,17 +525,21 @@ def event_facts(events: list[dict[str, Any]], agent: str) -> dict[str, Any]:
             if (
                 event.get("type") == "item.started"
                 and item.get("type") == "mcp_tool_call"
-                and isinstance(received_ms, (int, float))
+                and isinstance(received_ms, int | float)
             ):
                 tool_started[call_id] = (
                     float(received_ms),
-                    tool_label(str(item.get("tool") or item.get("name") or "mcp"), item.get("arguments")),
+                    tool_label(
+                        str(item.get("tool") or item.get("name") or "mcp"), item.get("arguments")
+                    ),
                 )
             if event.get("type") == "item.completed" and item.get("type") == "mcp_tool_call":
                 result = item.get("result") or {}
                 collect_runtime_result(result.get("structured_content"))
                 record_tool_elapsed(call_id, received_ms)
-                tool_names.append(str(item.get("name") or item.get("tool") or item.get("server") or "mcp"))
+                tool_names.append(
+                    str(item.get("name") or item.get("tool") or item.get("server") or "mcp")
+                )
             candidate = event.get("usage")
             if isinstance(candidate, dict):
                 for key in usage:
@@ -524,24 +556,40 @@ def event_facts(events: list[dict[str, Any]], agent: str) -> dict[str, Any]:
                 tool_names.append(str(event.get("toolName") or "tool"))
             if event.get("type") == "tool_execution_start":
                 received_ms = event.get("_benchmark_received_ms")
-                if isinstance(received_ms, (int, float)):
+                if isinstance(received_ms, int | float):
                     tool_started[str(event.get("toolCallId") or "")] = (
                         float(received_ms),
                         tool_label(str(event.get("toolName") or "tool"), event.get("args")),
                     )
-            if event.get("type") == "message_end" and (event.get("message") or {}).get("role") == "assistant":
+            if (
+                event.get("type") == "message_end"
+                and (event.get("message") or {}).get("role") == "assistant"
+            ):
                 message = event["message"]
                 native = message.get("usage") or {}
-                usage["input_tokens"] += int(native.get("input", 0)) + int(native.get("cacheRead", 0))
+                usage["input_tokens"] += int(native.get("input", 0)) + int(
+                    native.get("cacheRead", 0)
+                )
                 usage["cached_input_tokens"] += int(native.get("cacheRead", 0))
                 usage["output_tokens"] += int(native.get("output", 0))
-                texts = [block.get("text", "") for block in message.get("content", []) if block.get("type") == "text"]
+                texts = [
+                    block.get("text", "")
+                    for block in message.get("content", [])
+                    if block.get("type") == "text"
+                ]
                 if texts:
                     final_text = "\n".join(texts)
-    return {"usage": usage, "tool_names": tool_names, "timing_ms": timing_ms, "final_text": final_text}
+    return {
+        "usage": usage,
+        "tool_names": tool_names,
+        "timing_ms": timing_ms,
+        "final_text": final_text,
+    }
 
 
-def validate(case_id: str, arm: str, work: Path, answer: dict[str, Any], events: list[dict[str, Any]]) -> list[str]:
+def validate(
+    case_id: str, arm: str, work: Path, answer: dict[str, Any], events: list[dict[str, Any]]
+) -> list[str]:
     errors: list[str] = []
     combined = f"{answer.get('answer', '')}\n{answer.get('code', '')}".lower()
     actual_tools: list[str] = []
@@ -583,14 +631,22 @@ def validate(case_id: str, arm: str, work: Path, answer: dict[str, Any], events:
             r"finite|numeric|sample|read", combined
         ):
             errors.append("K1 missing finite dataset readback")
-        if arm == "runtime" and not re.search(r"eda\.(read|submit|run_plan)|runtime mcp|native\.batch|workspace\.create", combined):
+        if arm == "runtime" and not re.search(
+            r"eda\.(read|submit|run_plan)|runtime mcp|native\.batch|workspace\.create", combined
+        ):
             errors.append("K1 did not identify the current Runtime MCP route")
         if arm == "runtime" and "ads-agent quickstart" in combined:
             errors.append("K1 prescribed the superseded CLI route")
-        if arm == "official" and not ("start_local_session" in combined and "execute_python" in combined):
+        if arm == "official" and not (
+            "start_local_session" in combined and "execute_python" in combined
+        ):
             errors.append("K1 did not identify the official MCP route")
     elif case_id == "K3":
-        for label, pattern in {"rectangle": r"rectangle|db\.rect", "polygon": r"polygon|db\.polygon", "path": r"path|db\.path"}.items():
+        for label, pattern in {
+            "rectangle": r"rectangle|db\.rect",
+            "polygon": r"polygon|db\.polygon",
+            "path": r"path|db\.path",
+        }.items():
             if not re.search(pattern, combined):
                 errors.append(f"K3 missing {label}")
         if not re.search(
@@ -600,10 +656,12 @@ def validate(case_id: str, arm: str, work: Path, answer: dict[str, Any], events:
             errors.append("K3 lacks recognizable geometry calls")
     elif case_id == "K6":
         answer_text = str(answer.get("answer", ""))
-        negative = bool(re.search(r"not established|does not establish|no documented", answer_text, re.IGNORECASE))
-        documented_flow = (
-            "create_drc_job" in combined and "run_drc_job" in combined
-        ) or (
+        negative = bool(
+            re.search(
+                r"not established|does not establish|no documented", answer_text, re.IGNORECASE
+            )
+        )
+        documented_flow = ("create_drc_job" in combined and "run_drc_job" in combined) or (
             "dve_create_drc_job" in combined and "dve_job_run_drc" in combined
         )
         affirmative = documented_flow and not negative
@@ -625,8 +683,7 @@ def validate(case_id: str, arm: str, work: Path, answer: dict[str, Any], events:
             matches = [
                 path.resolve()
                 for path in work.rglob(supplied.name)
-                if path.name == supplied.name
-                and (directory is None or path.is_dir() == directory)
+                if path.name == supplied.name and (directory is None or path.is_dir() == directory)
             ]
             return matches[0] if len(matches) == 1 else (work / supplied).resolve()
 
@@ -645,7 +702,7 @@ def validate(case_id: str, arm: str, work: Path, answer: dict[str, Any], events:
             if answer.get(key) != expected:
                 errors.append(f"E3 acceptance mismatch: {key}")
         sample = answer.get("numeric_sample")
-        if not isinstance(sample, (int, float)) or not math.isfinite(sample):
+        if not isinstance(sample, int | float) or not math.isfinite(sample):
             errors.append("numeric sample is not finite")
     return errors
 
@@ -684,16 +741,29 @@ def execute_one(
         license_value = env.get("ADS_LICENSE_FILE")
         if not license_value:
             raise RuntimeError("ADS_LICENSE_FILE is required")
-        (agent_home / "config.toml").write_text(official_config(paths, display, license_value), encoding="utf-8")
+        (agent_home / "config.toml").write_text(
+            official_config(paths, display, license_value), encoding="utf-8"
+        )
 
     if agent == "codex":
         env["CODEX_HOME"] = str(agent_home)
         command = [
-            "codex", "exec", "--json", "--ephemeral", "--ignore-rules",
-            "--skip-git-repo-check", "--model", model,
-            "--config", f'model_reasoning_effort="{reasoning_effort}"',
-            "--cd", str(work), "--output-schema", str(schema_path),
-            "--output-last-message", str(answer_path),
+            "codex",
+            "exec",
+            "--json",
+            "--ephemeral",
+            "--ignore-rules",
+            "--skip-git-repo-check",
+            "--model",
+            model,
+            "--config",
+            f'model_reasoning_effort="{reasoning_effort}"',
+            "--cd",
+            str(work),
+            "--output-schema",
+            str(schema_path),
+            "--output-last-message",
+            str(answer_path),
         ]
         if arm == "runtime":
             command.extend(["--profile", "eda-runtime"])
@@ -704,11 +774,24 @@ def execute_one(
         env["PI_CODING_AGENT_DIR"] = str(agent_home)
         env["PATH"] = str(paths.pi_node_bin.parent) + os.pathsep + env["PATH"]
         command = [
-            str(paths.pi_bin), "--mode", "json", "--print", "--no-session",
-            "--no-context-files", "--no-extensions", "--no-skills",
-            "--no-prompt-templates", "--no-themes", "--no-approve",
-            "--provider", "openai-codex", "--model", model,
-            "--thinking", reasoning_effort, "--no-builtin-tools",
+            str(paths.pi_bin),
+            "--mode",
+            "json",
+            "--print",
+            "--no-session",
+            "--no-context-files",
+            "--no-extensions",
+            "--no-skills",
+            "--no-prompt-templates",
+            "--no-themes",
+            "--no-approve",
+            "--provider",
+            "openai-codex",
+            "--model",
+            model,
+            "--thinking",
+            reasoning_effort,
+            "--no-builtin-tools",
         ]
         if arm == "runtime":
             extension, skills = runtime_pi_assets(paths)
@@ -721,17 +804,27 @@ def execute_one(
         else:
             ads = str(paths.ads_root)
             env["ADS_MCP_COMMAND"] = str(paths.official_mcp)
-            env["LD_LIBRARY_PATH"] = ":".join((f"{ads}/tools/python/lib", f"{ads}/lib/linux_x86_64", f"{ads}/lib/linux_x86_64/gccrt15"))
-            env["PATH"] = f"{paths.pi_node_bin.parent}:{ads}/bin:{ads}/tools/python/bin:/usr/local/bin:/usr/bin:/bin"
+            env["LD_LIBRARY_PATH"] = ":".join(
+                (
+                    f"{ads}/tools/python/lib",
+                    f"{ads}/lib/linux_x86_64",
+                    f"{ads}/lib/linux_x86_64/gccrt15",
+                )
+            )
+            env["PATH"] = (
+                f"{paths.pi_node_bin.parent}:{ads}/bin:{ads}/tools/python/bin:/usr/local/bin:/usr/bin:/bin"
+            )
             command.extend(["--extension", str(paths.pi_official_extension)])
         command.append(
-            prompt + "\n\nYour final response must be only one JSON object conforming exactly to this schema:\n"
+            prompt
+            + "\n\nYour final response must be only one JSON object conforming exactly to this schema:\n"
             + json.dumps(output_schema(case_id), separators=(",", ":"))
         )
     started = time.monotonic()
-    with events_path.open("w", encoding="utf-8") as stdout, stderr_path.open(
-        "w", encoding="utf-8"
-    ) as stderr:
+    with (
+        events_path.open("w", encoding="utf-8") as stdout,
+        stderr_path.open("w", encoding="utf-8") as stderr,
+    ):
         process = subprocess.Popen(
             command,
             env=env,
@@ -749,9 +842,7 @@ def execute_one(
             except json.JSONDecodeError:
                 stdout.write(line)
             else:
-                event["_benchmark_received_ms"] = round(
-                    (time.monotonic() - started) * 1000, 3
-                )
+                event["_benchmark_received_ms"] = round((time.monotonic() - started) * 1000, 3)
                 stdout.write(json.dumps(event, ensure_ascii=False) + "\n")
             stdout.flush()
         returncode = process.wait()
@@ -767,7 +858,11 @@ def execute_one(
         answer = parse_answer(facts["final_text"])
         if answer:
             answer_path.write_text(json.dumps(answer, indent=2), encoding="utf-8")
-    errors = validate(case_id, arm, work, answer, events) if answer else ["missing or invalid final JSON"]
+    errors = (
+        validate(case_id, arm, work, answer, events)
+        if answer
+        else ["missing or invalid final JSON"]
+    )
     usage = facts["usage"]
     record = {
         "schema": "ads-agent-benchmark-run/v3",
@@ -794,7 +889,10 @@ def execute_one(
 def schedule(arms: list[str], agents: list[str], cases: list[str], repetitions: int):
     for trial in range(1, repetitions + 1):
         for case_index, case_id in enumerate(cases):
-            ordered_arms = arms[(trial + case_index - 1) % len(arms) :] + arms[: (trial + case_index - 1) % len(arms)]
+            ordered_arms = (
+                arms[(trial + case_index - 1) % len(arms) :]
+                + arms[: (trial + case_index - 1) % len(arms)]
+            )
             ordered_agents = agents if (trial + case_index) % 2 else list(reversed(agents))
             for agent in ordered_agents:
                 for arm in ordered_arms:
@@ -804,20 +902,48 @@ def schedule(arms: list[str], agents: list[str], cases: list[str], repetitions: 
 def run_suite(paths: Paths, args: argparse.Namespace) -> list[dict[str, Any]]:
     contract = json.loads(paths.contract.read_text(encoding="utf-8"))
     records = []
-    for trial, case_id, agent, arm in schedule(list(args.arms), list(args.agents), list(args.cases), args.repetitions):
+    for trial, case_id, agent, arm in schedule(
+        list(args.arms), list(args.agents), list(args.cases), args.repetitions
+    ):
         record = execute_one(
-            paths, contract, phase=args.phase, campaign=args.campaign,
-            trial=trial, case_id=case_id,
-            agent=agent, arm=arm, model=args.model,
-            reasoning_effort=args.reasoning_effort, display=args.display,
+            paths,
+            contract,
+            phase=args.phase,
+            campaign=args.campaign,
+            trial=trial,
+            case_id=case_id,
+            agent=agent,
+            arm=arm,
+            model=args.model,
+            reasoning_effort=args.reasoning_effort,
+            display=args.display,
         )
         records.append(record)
-        print(json.dumps({key: record[key] for key in ("case", "agent", "arm", "status", "wall_seconds", "total_tokens", "validation_errors")}), flush=True)
+        print(
+            json.dumps(
+                {
+                    key: record[key]
+                    for key in (
+                        "case",
+                        "agent",
+                        "arm",
+                        "status",
+                        "wall_seconds",
+                        "total_tokens",
+                        "validation_errors",
+                    )
+                }
+            ),
+            flush=True,
+        )
     return records
 
 
 def summarize(paths: Paths, phase: str) -> dict[str, Any]:
-    records = [json.loads(path.read_text(encoding="utf-8")) for path in sorted((paths.runs / phase).glob("**/result.json"))]
+    records = [
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted((paths.runs / phase).glob("**/result.json"))
+    ]
     for record in records:
         run_dir = (
             paths.runs
@@ -839,21 +965,32 @@ def summarize(paths: Paths, phase: str) -> dict[str, Any]:
         record["recorded_status"] = record["status"]
         record["recorded_validation_errors"] = record["validation_errors"]
         record["validation_errors"] = audited_errors
-        record["status"] = (
-            "pass" if record["returncode"] == 0 and not audited_errors else "fail"
-        )
+        record["status"] = "pass" if record["returncode"] == 0 and not audited_errors else "fail"
     aggregate = {}
     for agent in AGENTS:
         for arm in ARMS:
             for case_id in CASES:
-                selected = [r for r in records if r["agent"] == agent and r["arm"] == arm and r["case"] == case_id]
+                selected = [
+                    r
+                    for r in records
+                    if r["agent"] == agent and r["arm"] == arm and r["case"] == case_id
+                ]
                 aggregate[f"{case_id}:{agent}:{arm}"] = {
                     "runs": len(selected),
                     "passes": sum(r["status"] == "pass" for r in selected),
-                    "median_wall_seconds": statistics.median(r["wall_seconds"] for r in selected) if selected else None,
-                    "median_total_tokens": statistics.median(r["total_tokens"] for r in selected) if selected else None,
+                    "median_wall_seconds": statistics.median(r["wall_seconds"] for r in selected)
+                    if selected
+                    else None,
+                    "median_total_tokens": statistics.median(r["total_tokens"] for r in selected)
+                    if selected
+                    else None,
                 }
-    summary = {"schema": "ads-agent-benchmark-summary/v3", "phase": phase, "aggregate": aggregate, "runs": records}
+    summary = {
+        "schema": "ads-agent-benchmark-summary/v3",
+        "phase": phase,
+        "aggregate": aggregate,
+        "runs": records,
+    }
     output = paths.root / f"{phase}-summary.json"
     output.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
@@ -866,9 +1003,12 @@ def main() -> int:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", args.campaign):
         raise SystemExit("--campaign must be a bounded filesystem-safe label")
     paths = Paths(
-        root=args.root.resolve(), ads_root=args.ads_root.resolve(),
-        official_mcp=args.official_mcp.resolve(), auth_source=args.auth_source.resolve(),
-        pi_bin=args.pi_bin.resolve(), pi_node_bin=args.pi_node_bin.resolve(),
+        root=args.root.resolve(),
+        ads_root=args.ads_root.resolve(),
+        official_mcp=args.official_mcp.resolve(),
+        auth_source=args.auth_source.resolve(),
+        pi_bin=args.pi_bin.resolve(),
+        pi_node_bin=args.pi_node_bin.resolve(),
         pi_auth_source=args.pi_auth_source.resolve(),
         pi_official_extension=args.pi_official_extension.resolve(),
         contract=args.contract.resolve(),
@@ -876,7 +1016,12 @@ def main() -> int:
     if args.command == "preflight":
         result = preflight(paths, args.official_sha256)
     elif args.command == "prepare":
-        result = prepare(paths, runtime_version=args.runtime_version, bridge_version=args.bridge_version, display=args.display)
+        result = prepare(
+            paths,
+            runtime_version=args.runtime_version,
+            bridge_version=args.bridge_version,
+            display=args.display,
+        )
     elif args.command == "run":
         records = run_suite(paths, args)
         result = {"runs": len(records), "passes": sum(r["status"] == "pass" for r in records)}

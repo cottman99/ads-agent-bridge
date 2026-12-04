@@ -26,15 +26,17 @@ def _to_json_scalar(value: Any) -> Any:
             value = value.item()
         if isinstance(value, complex):
             return _to_json_scalar(value)
-    if isinstance(value, (int, float)):
+    if isinstance(value, int | float):
         v = float(value)
         return v if math.isfinite(v) else None
-    if isinstance(value, (str, bool)) or value is None:
+    if isinstance(value, str | bool) or value is None:
         return value
     return str(value)
 
 
-def summarize_dataset_blocks(dataset_path: str | Path, *, max_preview_rows: int = 50) -> dict[str, Any]:
+def summarize_dataset_blocks(
+    dataset_path: str | Path, *, max_preview_rows: int = 50
+) -> dict[str, Any]:
     """Read an ADS .ds dataset into structured JSON blocks with reset_index() independent axes."""
     from keysight.ads import dataset
 
@@ -120,10 +122,14 @@ class AdsCopySolveHelpers:
 
         datasets = sorted(sim_dir.glob("*.ds"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not datasets:
-            raise RuntimeError(f"hpeesofsim finished on {target_cv} without producing a .ds dataset")
+            raise RuntimeError(
+                f"hpeesofsim finished on {target_cv} without producing a .ds dataset"
+            )
         ds_path = datasets[0]
 
-        self.emit_progress("postprocess", f"Extracting dataset {ds_path.name}", dataset=str(ds_path))
+        self.emit_progress(
+            "postprocess", f"Extracting dataset {ds_path.name}", dataset=str(ds_path)
+        )
         art_root = Path(self._context["artifact_root"])
         art_root.mkdir(parents=True, exist_ok=True)
 
@@ -135,7 +141,9 @@ class AdsCopySolveHelpers:
             with dataset.open(ds_path) as data:
                 names = list(getattr(data, "varblock_names", ()))
                 if names:
-                    frames = [(str(name), data[name].to_dataframe().reset_index()) for name in names]
+                    frames = [
+                        (str(name), data[name].to_dataframe().reset_index()) for name in names
+                    ]
                     _, primary = max(frames, key=lambda item: len(item[1]))
                     csv_path = art_root / f"{ds_path.stem}.csv"
                     primary.to_csv(csv_path, index=False)
@@ -148,5 +156,7 @@ class AdsCopySolveHelpers:
 
         sim_summary_path = art_root / "sim_summary.json"
         summary["sim_summary_path"] = str(sim_summary_path)
-        sim_summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        sim_summary_path.write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         return summary

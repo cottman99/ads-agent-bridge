@@ -50,7 +50,11 @@ def _parse_ads_progress(stdout_tail: str, stderr_tail: str, entrypoint: str) -> 
     text = f"{stdout_tail}\n{stderr_tail}"
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     phase = "validating" if entrypoint == "validate" else "running"
-    detail = "Validating isolated ADS output" if entrypoint == "validate" else "Executing isolated ADS Python"
+    detail = (
+        "Validating isolated ADS output"
+        if entrypoint == "validate"
+        else "Executing isolated ADS Python"
+    )
     for line in reversed(lines):
         m_pct = re.search(r"(\d+(?:\.\d+)?)\s*%", line)
         m_ana = re.search(r"\b(SP\d+|HB\d+|Tran\d+|Momentum|AC\d+|DC\d+)\b", line)
@@ -113,7 +117,14 @@ def _tail_ads_solver_progress(
         detail = f"{explicit_detail} | {log_detail}"[:140]
         phase = "simulating"
     else:
-        detail = (log_detail if (not explicit_detail or (log_parsed.get("phase") == "simulating" and "%" in log_detail)) else explicit_detail)[:140]
+        detail = (
+            log_detail
+            if (
+                not explicit_detail
+                or (log_parsed.get("phase") == "simulating" and "%" in log_detail)
+            )
+            else explicit_detail
+        )[:140]
     if not phase and not detail:
         return None
     out: dict[str, Any] = {"phase": phase or "running"}
@@ -201,8 +212,10 @@ def _run_program(
     vendor_sites.extend(sorted((python_root / "lib").glob("python*/site-packages")))
     environment["PYTHONPATH"] = (
         os.pathsep.join(str(path) for path in vendor_sites if path.is_dir())
-        + os.pathsep + str(Path(str(files("eda_bridge_runtime"))).parent)
-        + os.pathsep + environment.get("PYTHONPATH", "")
+        + os.pathsep
+        + str(Path(str(files("eda_bridge_runtime"))).parent)
+        + os.pathsep
+        + environment.get("PYTHONPATH", "")
     )
     emit_progress(
         {
@@ -322,7 +335,9 @@ def execute_native_program(
     succeeded = False
     try:
         staging_started = time.monotonic()
-        emit_progress({"phase": "staging", "detail": "Copying isolated ADS workspace", "elapsed_seconds": 0.0})
+        emit_progress(
+            {"phase": "staging", "detail": "Copying isolated ADS workspace", "elapsed_seconds": 0.0}
+        )
         shutil.copytree(source, staged_workspace)
         staged_artifacts.mkdir(parents=True, exist_ok=True)
         staging_ms = round((time.monotonic() - staging_started) * 1000, 3)
@@ -408,7 +423,11 @@ def execute_native_program(
 
         if replacements:
             for item in staged_artifacts.iterdir():
-                if item.is_file() and item.suffix.lower() == ".json" and item.stat().st_size < 2_097_152:
+                if (
+                    item.is_file()
+                    and item.suffix.lower() == ".json"
+                    and item.stat().st_size < 2_097_152
+                ):
                     with suppress(Exception):
                         text = item.read_text(encoding="utf-8")
                         rewritten = text

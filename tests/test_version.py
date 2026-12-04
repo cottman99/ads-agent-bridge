@@ -52,9 +52,9 @@ def test_github_actions_are_pinned_to_full_commit_shas():
         for action_ref in re.findall(r"^\s*- uses:\s+([^\s#]+)", text, re.MULTILINE):
             _, separator, ref = action_ref.rpartition("@")
             assert separator == "@", f"missing action ref in {workflow.name}: {action_ref}"
-            assert re.fullmatch(r"[0-9a-f]{40}", ref), (
-                f"unpinned action in {workflow.name}: {action_ref}"
-            )
+            assert re.fullmatch(
+                r"[0-9a-f]{40}", ref
+            ), f"unpinned action in {workflow.name}: {action_ref}"
 
 
 def test_bilingual_readmes_share_navigation_and_user_facing_visual_assets():

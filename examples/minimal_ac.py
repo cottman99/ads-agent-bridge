@@ -6,6 +6,7 @@ The final stdout line is a JSON acceptance record.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import time
@@ -26,7 +27,10 @@ def summarize_dataset(path: Path) -> dict:
             result["columns"] = [str(column) for column in frame.columns]
             result["rows"] = int(len(frame))
             if "freq" in frame.columns and len(frame):
-                result["freq_first_last"] = [float(frame["freq"].iloc[0]), float(frame["freq"].iloc[-1])]
+                result["freq_first_last"] = [
+                    float(frame["freq"].iloc[0]),
+                    float(frame["freq"].iloc[-1]),
+                ]
         return result
 
 
@@ -39,12 +43,14 @@ def main() -> dict:
         library_path = workspace / "AgentBridgeExamples_lib"
         if not library_path.exists():
             de.create_new_library("AgentBridgeExamples_lib", library_path)
-            de.active_workspace().add_library("AgentBridgeExamples_lib", library_path, de.LibraryMode.NON_SHARED)
+            de.active_workspace().add_library(
+                "AgentBridgeExamples_lib", library_path, de.LibraryMode.NON_SHARED
+            )
         else:
-            try:
-                de.active_workspace().open_library("AgentBridgeExamples_lib", library_path, de.LibraryMode.NON_SHARED)
-            except Exception:
-                pass
+            with contextlib.suppress(Exception):
+                de.active_workspace().open_library(
+                    "AgentBridgeExamples_lib", library_path, de.LibraryMode.NON_SHARED
+                )
 
         design = db.create_schematic("AgentBridgeExamples_lib:MinimalAC:schematic")
         design.add_instance(("ads_sources", "V_AC", "symbol"), (-2, 0), name="SRC1", angle=-90)
@@ -57,7 +63,9 @@ def main() -> dict:
         design.add_wire([(-2.0, 0.0), (0.0, 0.0)])
         wire = design.add_wire([(1.0, 0.0), (2.0, 0.0)])
         wire.add_wire_label("R1_v")
-        controller = design.add_instance(("ads_simulation", "AC", "symbol"), (-4, 1), name="AC1", angle=0)
+        controller = design.add_instance(
+            ("ads_simulation", "AC", "symbol"), (-4, 1), name="AC1", angle=0
+        )
         controller.parameters["Start"].value = "1.0 Hz"
         controller.parameters["Stop"].value = "1.0 MHz"
         controller.parameters["Dec"].value = "5"
@@ -76,13 +84,17 @@ def main() -> dict:
 
         started = time.monotonic()
         result = ads.CircuitSimulator().run_netlist(netlist, output_dir=str(output_dir))
-        datasets = sorted(output_dir.glob("*.ds"), key=lambda item: item.stat().st_mtime, reverse=True)
+        datasets = sorted(
+            output_dir.glob("*.ds"), key=lambda item: item.stat().st_mtime, reverse=True
+        )
         dataset_path = datasets[0] if datasets else output_dir / "cell.ds"
         summary = summarize_dataset(dataset_path) if dataset_path.exists() else {}
         record.update(summary)
         record.update(
             {
-                "ok": dataset_path.exists() and summary.get("rows", 0) >= 5 and "R1_v" in summary.get("columns", []),
+                "ok": dataset_path.exists()
+                and summary.get("rows", 0) >= 5
+                and "R1_v" in summary.get("columns", []),
                 "workspace": str(workspace),
                 "top_design": "AgentBridgeExamples_lib:MinimalAC:schematic",
                 "netlist_path": str(netlist_path),

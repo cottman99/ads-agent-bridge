@@ -235,9 +235,7 @@ class AnnotationPopover(QtWidgets.QDialog):
 
         self.setObjectName("eda-popover")
         self.setWindowTitle(f"EDA BRIDGE // {group_label}")
-        self.setWindowFlags(
-            _window_flag("Dialog") | _window_flag("WindowStaysOnTopHint")
-        )
+        self.setWindowFlags(_window_flag("Dialog") | _window_flag("WindowStaysOnTopHint"))
         self.setMinimumWidth(480)
         self.setMaximumWidth(560)
         self.setStyleSheet(_ARKNIGHTS_QSS)
@@ -382,7 +380,11 @@ class AnnotationPopover(QtWidgets.QDialog):
             if self._on_remove_group is not None and gid:
                 xbtn = QtWidgets.QPushButton("×")
                 xbtn.setProperty("class", "staged-del")
-                xbtn.setFocusPolicy(_key_const("NoFocus") if hasattr(QtCore.Qt, "NoFocus") else QtCore.Qt.FocusPolicy.NoFocus)
+                xbtn.setFocusPolicy(
+                    _key_const("NoFocus")
+                    if hasattr(QtCore.Qt, "NoFocus")
+                    else QtCore.Qt.FocusPolicy.NoFocus
+                )
                 xbtn.clicked.connect(lambda _checked=False, _gid=gid: self._handle_remove(_gid))
                 rh.addWidget(xbtn, 0)
             self._rows_layout.addWidget(row)
@@ -391,9 +393,7 @@ class AnnotationPopover(QtWidgets.QDialog):
         self._grp_badge.setText(next_label)
         self.setWindowTitle(f"EDA BRIDGE // {next_label}")
         self._staged_tag.setText(f"{staged_n:02d} IN QUEUE")
-        self._staged_hd.setText(
-            f"QUEUE // 队列已有 {staged_n:02d} 条（直接对 Agent 说话即可读取）"
-        )
+        self._staged_hd.setText(f"QUEUE // 队列已有 {staged_n:02d} 条（直接对 Agent 说话即可读取）")
         self._staged_panel.setVisible(len(self._groups) > 0)
         self._clear_btn.setVisible(self._on_clear is not None and staged_n > 0)
         self.adjustSize()
@@ -522,7 +522,13 @@ def _get_linux_gtk_worker():
 
     env = _discover_linux_desktop_ime_env(os.environ.get("DISPLAY", ""))
     # Strip ADS's bundled LD_LIBRARY_PATH / PYTHONHOME so system GTK3 loads cleanly.
-    for var in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH"):
+    for var in (
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "LD_LIBRARY_PATH",
+        "QT_PLUGIN_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH",
+    ):
         env.pop(var, None)
     try:
         proc = subprocess.Popen(

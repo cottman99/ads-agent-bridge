@@ -190,7 +190,11 @@ class ContextUi:
             last = groups[-1]
             return self._format_selection_handle(last, include_note=bool(last.get("note")))
         lines = [self._format_selection_handle(g, include_note=True) for g in groups]
-        refs = [str(g.get("ref_id") or g.get("label") or "").strip() for g in groups if g.get("ref_id") or g.get("label")]
+        refs = [
+            str(g.get("ref_id") or g.get("label") or "").strip()
+            for g in groups
+            if g.get("ref_id") or g.get("label")
+        ]
         lines.append(
             f"(Use eda.context(refs={json.dumps(refs)}) to resolve exact geometry & fingerprints.)"
         )
@@ -302,7 +306,12 @@ class ContextUi:
         return window_type in supported
 
     def _replace_native_action(self, menu):
-        for name in (ANNOTATE_ACTION_NAME, "Annotate Selection (vNext)", "Show EDA Agent Panel", ACTION_NAME):
+        for name in (
+            ANNOTATE_ACTION_NAME,
+            "Annotate Selection (vNext)",
+            "Show EDA Agent Panel",
+            ACTION_NAME,
+        ):
             existing = _safe_call(menu, "find_action", name)
             if existing is not None:
                 _safe_call(menu, "remove_action", existing)

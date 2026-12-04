@@ -7,7 +7,6 @@ import statistics
 from pathlib import Path
 from typing import Any
 
-
 CASE_ORDER = ("K1", "K3", "K6", "E3")
 ROW_ORDER = (
     ("codex", "runtime", "Codex · EDA Runtime"),
@@ -33,9 +32,7 @@ def aggregate(source: dict[str, Any]) -> list[dict[str, Any]]:
             runs = [
                 run
                 for run in source["runs"]
-                if run.get("agent") == agent
-                and run["arm"] == arm
-                and run["case"] == case_id
+                if run.get("agent") == agent and run["arm"] == arm and run["case"] == case_id
             ]
             if not runs:
                 continue
@@ -49,12 +46,8 @@ def aggregate(source: dict[str, Any]) -> list[dict[str, Any]]:
                     "median_wall_seconds": round(
                         statistics.median(run["wall_seconds"] for run in runs), 3
                     ),
-                    "min_wall_seconds": round(
-                        min(run["wall_seconds"] for run in runs), 3
-                    ),
-                    "max_wall_seconds": round(
-                        max(run["wall_seconds"] for run in runs), 3
-                    ),
+                    "min_wall_seconds": round(min(run["wall_seconds"] for run in runs), 3),
+                    "max_wall_seconds": round(max(run["wall_seconds"] for run in runs), 3),
                     "median_total_tokens": round(
                         statistics.median(run["total_tokens"] for run in runs)
                     ),
@@ -63,9 +56,7 @@ def aggregate(source: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def svg_text(
-    x: float, y: float, text: str, class_name: str, anchor: str = "start"
-) -> str:
+def svg_text(x: float, y: float, text: str, class_name: str, anchor: str = "start") -> str:
     return (
         f'<text x="{x:g}" y="{y:g}" class="{class_name}" '
         f'text-anchor="{anchor}">{html.escape(text)}</text>'
@@ -119,9 +110,7 @@ def render_headless(rows: list[dict[str, Any]]) -> str:
         body.append(f'<line x1="{x}" y1="{top - 12}" x2="{x}" y2="350" class="grid"/>')
         body.append(svg_text(x, 374, f"{tick}s", "axis", "middle"))
     colors = {"runtime": "#2f6fed", "official": "#e3a12f"}
-    for index, ((agent, arm, label), row) in enumerate(
-        zip(ROW_ORDER, selected, strict=True)
-    ):
+    for index, ((_agent, arm, label), row) in enumerate(zip(ROW_ORDER, selected, strict=True)):
         y = top + index * 62
         median = row["median_wall_seconds"]
         minimum = row["min_wall_seconds"]
@@ -180,9 +169,7 @@ def render_knowledge(rows: list[dict[str, Any]]) -> str:
     left, top, cell_w, cell_h = 300, 120, 180, 48
     for index, (_case_id, label) in enumerate(columns):
         body.append(svg_text(left + index * cell_w + 80, 103, label, "label", "middle"))
-    body.append(
-        svg_text(left + 3 * cell_w + 80, 103, "Knowledge total", "label", "middle")
-    )
+    body.append(svg_text(left + 3 * cell_w + 80, 103, "Knowledge total", "label", "middle"))
     fills = {0: "#ffffff", 1: "#dce8ff", 2: "#91b3f7", 3: "#2f6fed"}
     for row_index, (agent, arm, label) in enumerate(ROW_ORDER):
         y = top + row_index * 62
@@ -191,9 +178,7 @@ def render_knowledge(rows: list[dict[str, Any]]) -> str:
             case_id: next(
                 row
                 for row in rows
-                if row["agent"] == agent
-                and row["arm"] == arm
-                and row["case"] == case_id
+                if row["agent"] == agent and row["arm"] == arm and row["case"] == case_id
             )
             for case_id, _column_label in columns
         }
@@ -242,26 +227,15 @@ def render_knowledge(rows: list[dict[str, Any]]) -> str:
 
 
 def tool_layer_summary(source: dict[str, Any]) -> dict[str, float]:
-    passed_e3 = [
-        run for run in source["runs"] if run["case"] == "E3" and run["status"] == "pass"
-    ]
+    passed_e3 = [run for run in source["runs"] if run["case"] == "E3" and run["status"] == "pass"]
     runtime = [run for run in passed_e3 if run["arm"] == "runtime"]
     official = [run for run in passed_e3 if run["arm"] == "official"]
-    native = [
-        value for run in runtime for value in run["timing_ms"].get("native_total_ms", [])
-    ]
+    native = [value for run in runtime for value in run["timing_ms"].get("native_total_ms", [])]
     workspace = [
-        value
-        for run in runtime
-        for value in run["timing_ms"].get("tool_workspace_create_ms", [])
+        value for run in runtime for value in run["timing_ms"].get("tool_workspace_create_ms", [])
     ]
-    execute = [
-        sum(run["timing_ms"].get("tool_execute_python_ms", [])) for run in official
-    ]
-    session = [
-        sum(run["timing_ms"].get("tool_start_local_session_ms", []))
-        for run in official
-    ]
+    execute = [sum(run["timing_ms"].get("tool_execute_python_ms", [])) for run in official]
+    session = [sum(run["timing_ms"].get("tool_start_local_session_ms", [])) for run in official]
     return {
         "runtime_native_total_median_ms": round(statistics.median(native), 3),
         "runtime_workspace_create_median_ms": round(statistics.median(workspace), 3),

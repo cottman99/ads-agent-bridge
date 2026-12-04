@@ -298,7 +298,11 @@ def _object_summary(value, index=0):
 
 
 def _union_bbox(items):
-    boxes = [item.get("bbox_uu") for item in items if isinstance(item.get("bbox_uu"), list) and len(item["bbox_uu"]) == 4]
+    boxes = [
+        item.get("bbox_uu")
+        for item in items
+        if isinstance(item.get("bbox_uu"), list) and len(item["bbox_uu"]) == 4
+    ]
     if not boxes:
         return None
     return [
@@ -991,9 +995,7 @@ class RemoteStagingQueue:
         with self._lock, _queue_flock(self.path):
             batch = self._read_unlocked()
             before = len(batch["groups"])
-            remaining = [
-                g for g in batch["groups"] if g.get("group_id") != group_id
-            ]
+            remaining = [g for g in batch["groups"] if g.get("group_id") != group_id]
             batch["groups"] = remaining
             removed = len(remaining) != before
             if removed:

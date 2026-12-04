@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 
 if "PySide6" not in sys.modules and "PySide2" not in sys.modules:
@@ -303,6 +304,7 @@ def test_select_instance_respects_hpeesof_dir_on_fresh_zero_config_host(
 
 def test_vnext_live_run_dirty_state_rollback_scope_and_validation_safety(monkeypatch) -> None:
     import pytest
+
     from ads_agent_bridge.addon.AdsAgentBridge.server import ExecutionError
 
     design = _FakeDesign()
@@ -327,7 +329,9 @@ def test_vnext_live_run_dirty_state_rollback_scope_and_validation_safety(monkeyp
         )
     )
     monkeypatch.setattr(
-        rt, "_vnext_open_designs_map", lambda cvs=None: {"demo_lib:coupler:layout": read_only_handle}
+        rt,
+        "_vnext_open_designs_map",
+        lambda cvs=None: {"demo_lib:coupler:layout": read_only_handle},
     )
 
     # 1. Clean before patch -> patch_only, no warning, preserves writable GUI design
@@ -438,12 +442,16 @@ def test_vnext_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) 
         db=SimpleNamespace(Transaction=_FakeTransaction),
     )
     fake_win = SimpleNamespace(
-        qwidget=SimpleNamespace(close=lambda: window_closed.__setitem__("count", window_closed["count"] + 1))
+        qwidget=SimpleNamespace(
+            close=lambda: window_closed.__setitem__("count", window_closed["count"] + 1)
+        )
     )
     rt.namespace["de_app"] = SimpleNamespace(
         WindowType=SimpleNamespace(LAYOUT_WINDOW=1, SCHEMATIC_WINDOW=2, SYMBOL_WINDOW=3),
         find_windows_by_type=lambda wt: (
-            [fake_win] if wt == 1 and "coupler_br" in created_cells and created_cells["coupler_br"]._in_window else []
+            [fake_win]
+            if wt == 1 and "coupler_br" in created_cells and created_cells["coupler_br"]._in_window
+            else []
         ),
         current_window=lambda: object(),
         get_design_in_uu_from_window=lambda win: (
@@ -505,7 +513,9 @@ def test_vnext_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) 
     monkeypatch.setattr(
         rt,
         "_resolve_live_design",
-        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not activate branch window during delete_branch")),
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("must not activate branch window during delete_branch")
+        ),
     )
     rb = rt._vnext_live_rollback({"patch_id": "p_br_2"})
     assert rb["rolled_back"] is True
@@ -554,9 +564,7 @@ def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkey
             instance_id="ads2027", product_version="ADS 2027", year=2027
         ),
     )
-    monkeypatch.setattr(
-        "ads_agent_bridge.design_plan.workspace_fingerprint", lambda _p: "b" * 64
-    )
+    monkeypatch.setattr("ads_agent_bridge.design_plan.workspace_fingerprint", lambda _p: "b" * 64)
     monkeypatch.setattr(
         "ads_agent_bridge.runtime_adapter.execute_native_program",
         lambda plan, **_kw: captured_plans.append(plan)
@@ -597,12 +605,15 @@ def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkey
 
 def test_ads_helpers_progress_path_rewrite_and_dataset_summary(tmp_path: Path, monkeypatch) -> None:
     import json
+
     from ads_agent_bridge.helpers import AdsCopySolveHelpers, summarize_dataset_blocks
     from ads_agent_bridge.native_program import _rewrite_stage_paths, _tail_ads_solver_progress
 
     # 1. emit_progress + log tailing
     prog_file = tmp_path / "progress.json"
-    helpers = AdsCopySolveHelpers(SimpleNamespace(), {"workspace": str(tmp_path)}, progress_file=prog_file)
+    helpers = AdsCopySolveHelpers(
+        SimpleNamespace(), {"workspace": str(tmp_path)}, progress_file=prog_file
+    )
     helpers.emit_progress("simulating", "Running hpeesofsim on demo_lib:cell:schematic")
     assert json.loads(prog_file.read_text(encoding="utf-8"))["phase"] == "simulating"
 
@@ -639,7 +650,9 @@ def test_ads_helpers_progress_path_rewrite_and_dataset_summary(tmp_path: Path, m
     class _FakeFrame:
         def __init__(self) -> None:
             self.columns = ["freq", "S[1,1]", "S[2,1]"]
-            self._rows = [{"freq": 2.4e9, "S[1,1]": complex(0.1, -0.1), "S[2,1]": complex(0.8, 0.0)}]
+            self._rows = [
+                {"freq": 2.4e9, "S[1,1]": complex(0.1, -0.1), "S[2,1]": complex(0.8, 0.0)}
+            ]
             self.iloc = _FakeIloc(self._rows)
 
         def reset_index(self):
@@ -685,7 +698,6 @@ def test_ads_helpers_progress_path_rewrite_and_dataset_summary(tmp_path: Path, m
 def test_sdk_docs_indexes_ads_helpers_and_context_manifest_scan(tmp_path: Path) -> None:
     from ads_agent_bridge import sdk_docs
     from ads_agent_bridge.runtime_adapter import _AdsAdapterBase
-    from eda_bridge_runtime.source_symbols import describe_symbols
 
     # 1. sdk_docs includes helpers.py (verified via describe_symbols + module root inspection)
     dummy_inst = SimpleNamespace(install_root=str(tmp_path), product_version="2027")
@@ -704,8 +716,7 @@ def test_sdk_docs_indexes_ads_helpers_and_context_manifest_scan(tmp_path: Path) 
     (ext_pdk / "nmos" / "symbol").mkdir(parents=True)
     (ext_pdk / "nmos" / "symbol" / "symbol.oa").write_text("", encoding="utf-8")
     (ws / "lib.defs").write_text(
-        "DEFINE sample_lib ./sample_lib\n"
-        f"DEFINE ext_pdk_lib {ext_pdk}\n",
+        "DEFINE sample_lib ./sample_lib\n" f"DEFINE ext_pdk_lib {ext_pdk}\n",
         encoding="utf-8",
     )
 
@@ -730,7 +741,13 @@ def test_ads_remote_staging_queue_immutable_refs_and_copy_intent(tmp_path) -> No
     import sys
     from pathlib import Path
 
-    addon_dir = Path(__file__).resolve().parents[1] / "src" / "ads_agent_bridge" / "addon" / "AdsAgentBridge"
+    addon_dir = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "ads_agent_bridge"
+        / "addon"
+        / "AdsAgentBridge"
+    )
     sys.path.insert(0, str(addon_dir))
     import context as ads_ctx  # type: ignore[import-not-found]
     import context_ui as ads_ui  # type: ignore[import-not-found]
@@ -750,7 +767,10 @@ def test_ads_remote_staging_queue_immutable_refs_and_copy_intent(tmp_path) -> No
     assert r1["batch"]["copy_seq"] == 1
 
     mgr = ads_ui.ContextUi.__new__(ads_ui.ContextUi)
-    assert mgr._format_batch_clipboard(r1["batch"], intent="single") == "[@eda:S1 Amp:layout/C1,L1] Check matching"
+    assert (
+        mgr._format_batch_clipboard(r1["batch"], intent="single")
+        == "[@eda:S1 Amp:layout/C1,L1] Check matching"
+    )
 
     r2 = q.upsert_group(
         {
@@ -775,8 +795,3 @@ def test_ads_remote_staging_queue_immutable_refs_and_copy_intent(tmp_path) -> No
     cleared = q.clear()
     assert cleared["groups"] == []
     assert cleared["ref_seq"] == 2
-
-
-
-
-

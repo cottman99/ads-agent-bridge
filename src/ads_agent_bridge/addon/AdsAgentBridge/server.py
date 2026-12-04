@@ -114,7 +114,7 @@ def _session_path(slot: str, profile: str) -> Path:
 
 
 def _jsonable(value: Any, depth: int = 0, max_depth: int = 3) -> Any:
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if value is None or isinstance(value, bool | int | float | str):
         return value
     if isinstance(value, Path):
         return str(value)
@@ -122,7 +122,7 @@ def _jsonable(value: Any, depth: int = 0, max_depth: int = 3) -> Any:
         return {"type": type(value).__name__, "repr": _safe_repr(value)}
     if isinstance(value, dict):
         return {str(key): _jsonable(item, depth + 1, max_depth) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set)):
+    if isinstance(value, list | tuple | set):
         return [_jsonable(item, depth + 1, max_depth) for item in value]
     return {
         "type": type(value).__name__,
@@ -373,7 +373,8 @@ class _Runtime:
                 design = None
         if design is not None:
             cellview = ":".join(
-                str(getattr(design, name, "") or "") for name in ("lib_name", "cell_name", "view_name")
+                str(getattr(design, name, "") or "")
+                for name in ("lib_name", "cell_name", "view_name")
             )
         return design, workspace, cellview
 
@@ -476,7 +477,9 @@ class _Runtime:
             raise ValueError(f"Unsupported ADS vnext_live_run mode: {mode!r}")
         is_inspect = mode == "inspect"
         code = _required_text(args, "code")
-        summary = str(args.get("summary") or ("vNext inspect" if is_inspect else "vNext live patch"))[:240]
+        summary = str(
+            args.get("summary") or ("vNext inspect" if is_inspect else "vNext live patch")
+        )[:240]
         patch_id = str(args.get("patch_id") or f"vnext-{int(time.time() * 1000)}")[:80]
         validate_code = args.get("validate_code")
         expected_cellview = str(args.get("cellview") or "").strip() or None
@@ -557,7 +560,9 @@ class _Runtime:
                     else getattr(db_uu_mod, "create_layout", None)
                 )
                 if not callable(creator) or not callable(getattr(db_uu_mod, "copy_design", None)):
-                    raise RuntimeError("ADS db_uu create/copy_design API unavailable for branch_design")
+                    raise RuntimeError(
+                        "ADS db_uu create/copy_design API unavailable for branch_design"
+                    )
                 branch_design = creator(target_cv)
                 db_uu_mod.copy_design(design, branch_design)
             design = branch_design
@@ -573,7 +578,11 @@ class _Runtime:
                     dc = ael_mod.call.de_get_design_context_from_name(cellview)
                     pre_modified = bool(ael_mod.call.db_design_is_modified(dc))
 
-        pre_fp = compute_cellview_fingerprint(design) if (not is_inspect and design is not None) else None
+        pre_fp = (
+            compute_cellview_fingerprint(design)
+            if (not is_inspect and design is not None)
+            else None
+        )
         api = SimpleNamespace(
             **{
                 key: value
@@ -602,9 +611,7 @@ class _Runtime:
 
         if not is_inspect and design is not None and tx_type is not None:
             with tx_type(design, f"EDA vNext {patch_id}") as tx:
-                program_result = execute_python(
-                    program, api, context, max_output_bytes=max_out
-                )
+                program_result = execute_python(program, api, context, max_output_bytes=max_out)
                 tx.commit()
             if branched_cell is not None and callable(getattr(design, "save_design", None)):
                 # Persist the newly branched cellview only (never the original user cell)
@@ -614,9 +621,15 @@ class _Runtime:
         else:
             program_result = execute_python(program, api, context, max_output_bytes=max_out)
 
-        post_fp = compute_cellview_fingerprint(design) if (not is_inspect and design is not None) else None
+        post_fp = (
+            compute_cellview_fingerprint(design)
+            if (not is_inspect and design is not None)
+            else None
+        )
         can_revert = bool(
-            not is_inspect and design is not None and callable(getattr(design, "revert_design", None))
+            not is_inspect
+            and design is not None
+            and callable(getattr(design, "revert_design", None))
         )
         if is_inspect or design is None:
             rollback_mode = "none"
@@ -643,6 +656,7 @@ class _Runtime:
         )
 
         def _cleanup_on_failure() -> tuple[bool, str | None]:
+            nonlocal design
             if rollback_mode == "transaction":
                 with contextlib.suppress(Exception):
                     design.undo()
@@ -813,7 +827,11 @@ class _Runtime:
             from keysight.ads.de import db_uu as _db_uu
 
             db_uu_mod = _db_uu
-        if lib_obj is not None and db_uu_mod is not None and callable(getattr(db_uu_mod, "open_design", None)):
+        if (
+            lib_obj is not None
+            and db_uu_mod is not None
+            and callable(getattr(db_uu_mod, "open_design", None))
+        ):
             view_names: list[str] = []
             with contextlib.suppress(Exception):
                 cells_attr = getattr(lib_obj, "cells", None)
@@ -830,7 +848,11 @@ class _Runtime:
             for vname in [v for v in view_names if v]:
                 d_handle = None
                 with contextlib.suppress(Exception):
-                    target_cv = f"{lib_name}:{branch_cell}:{vname}" if lib_name else f"{branch_cell}:{vname}"
+                    target_cv = (
+                        f"{lib_name}:{branch_cell}:{vname}"
+                        if lib_name
+                        else f"{branch_cell}:{vname}"
+                    )
                     d_handle = (
                         db_uu_mod.open_design(target_cv, ro_mode)
                         if ro_mode is not None
@@ -848,7 +870,9 @@ class _Runtime:
             ael_mod.call.de_delete_cell(lib_name, str(branch_cell))
             return True
         if de_app is not None:
-            raise RuntimeError(f"ADS library handle unavailable to delete branch cell {branch_cell!r}")
+            raise RuntimeError(
+                f"ADS library handle unavailable to delete branch cell {branch_cell!r}"
+            )
         return False
 
     def _vnext_live_rollback(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -869,7 +893,9 @@ class _Runtime:
             lib_name = str(record.get("lib_name") or "").strip()
             if not lib_name and expected_cv and ":" in str(expected_cv):
                 lib_name = str(expected_cv).split(":", 1)[0].strip()
-            self._verify_open_branch_fingerprint(lib_name, branch_cell, record.get("post_fingerprint"))
+            self._verify_open_branch_fingerprint(
+                lib_name, branch_cell, record.get("post_fingerprint")
+            )
             gc.collect()
             restored = self._delete_ads_branch_cell(lib_name, branch_cell)
         else:
@@ -889,11 +915,15 @@ class _Runtime:
             if mode == "transaction":
                 design.undo()
                 after_fp = compute_cellview_fingerprint(design)
-                restored = bool(record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"])
+                restored = bool(
+                    record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"]
+                )
             elif mode == "revert_unsaved":
                 design.revert_design()
                 after_fp = compute_cellview_fingerprint(design)
-                restored = bool(record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"])
+                restored = bool(
+                    record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"]
+                )
             else:
                 raise RuntimeError(f"Unsupported rollback mode: {mode}")
         elapsed_ms = round((time.monotonic() - started) * 1000, 3)
@@ -1232,7 +1262,7 @@ class _Runtime:
                     not isinstance(at, list)
                     or len(at) != 2
                     or not all(
-                        isinstance(value, (int, float)) and not isinstance(value, bool)
+                        isinstance(value, int | float) and not isinstance(value, bool)
                         for value in at
                     )
                 ):
@@ -1251,7 +1281,7 @@ class _Runtime:
                 }
                 if "angle" in operation:
                     angle = operation["angle"]
-                    if not isinstance(angle, (int, float)) or isinstance(angle, bool):
+                    if not isinstance(angle, int | float) or isinstance(angle, bool):
                         raise ValueError(f"design.live_patch operation {index} angle is invalid")
                     entry["angle"] = angle
                 normalized.append(entry)
@@ -1265,7 +1295,7 @@ class _Runtime:
                         not isinstance(point, list)
                         or len(point) != 2
                         or any(
-                            not isinstance(value, (int, float)) or isinstance(value, bool)
+                            not isinstance(value, int | float) or isinstance(value, bool)
                             for value in point
                         )
                         for point in points

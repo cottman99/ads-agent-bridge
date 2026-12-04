@@ -1554,10 +1554,7 @@ class _AdsAdapterBase:
                     if not raw_path or raw_path.startswith("$"):
                         continue
                     cand = Path(raw_path)
-                    if not cand.is_absolute():
-                        cand = (ws / cand).resolve()
-                    else:
-                        cand = cand.resolve()
+                    cand = (ws / cand).resolve() if not cand.is_absolute() else cand.resolve()
                     try:
                         cand.relative_to(ws_resolved)
                     except ValueError:
@@ -1572,7 +1569,11 @@ class _AdsAdapterBase:
         if not lib_dirs:
             try:
                 for child in sorted(ws.iterdir(), key=lambda p: p.name.casefold()):
-                    if child.is_dir() and child.name.endswith("_lib") and child.name not in seen_libs:
+                    if (
+                        child.is_dir()
+                        and child.name.endswith("_lib")
+                        and child.name not in seen_libs
+                    ):
                         seen_libs.add(child.name)
                         lib_dirs.append((child.name, child))
             except OSError:
@@ -1599,7 +1600,11 @@ class _AdsAdapterBase:
                 cell_name = _decode_oa_name(cell_dir.name)
                 try:
                     views = sorted(
-                        (p for p in cell_dir.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                        (
+                            p
+                            for p in cell_dir.iterdir()
+                            if p.is_dir() and not p.name.startswith(".")
+                        ),
                         key=lambda p: p.name.casefold(),
                     )
                 except OSError:
@@ -1657,9 +1662,7 @@ class _AdsAdapterBase:
         include_manifest = bool(payload.get("include_manifest"))
         dismissed = list(payload.get("dismissed_origin_ids") or [])
         probed = self._probe_live_vnext_sessions(profile)
-        live_sessions = [
-            {k: v for k, v in item.items() if k != "_context"} for item in probed
-        ]
+        live_sessions = [{k: v for k, v in item.items() if k != "_context"} for item in probed]
         selected_slot = self._select_vnext_slot(
             slot,
             profile,
@@ -1689,7 +1692,9 @@ class _AdsAdapterBase:
                 return AdapterResult(status="passed", result=data)
             try:
                 ctx_args = {"dismissed_origin_ids": dismissed} if dismissed else {}
-                resp = bridge_request("vnext_context", ctx_args, selected_slot, profile, timeout=5.0)
+                resp = bridge_request(
+                    "vnext_context", ctx_args, selected_slot, profile, timeout=5.0
+                )
                 if resp.get("ok") and isinstance(resp.get("result"), dict):
                     data = dict(resp["result"])
                     if version:
@@ -1837,10 +1842,7 @@ class _AdsAdapterBase:
                         30,
                         min(
                             86400,
-                            int(
-                                request.payload.get("max_runtime_seconds")
-                                or 1800
-                            ),
+                            int(request.payload.get("max_runtime_seconds") or 1800),
                         ),
                     ),
                     "stall_timeout_seconds": (
@@ -1919,7 +1921,15 @@ class _AdsAdapterBase:
         context_id,
         native_continuation,
     ):
-        del context, slot, profile, continuation_record, decoded_context, context_id, native_continuation
+        del (
+            context,
+            slot,
+            profile,
+            continuation_record,
+            decoded_context,
+            context_id,
+            native_continuation,
+        )
         _, AdapterResult, _, _, _ = _runtime_imports()
         from eda_bridge_runtime import JobStore
 
@@ -1958,8 +1968,16 @@ class _AdsAdapterBase:
                 "metrics": inner_data.get("metrics"),
                 "artifacts": (result_envelope.get("result") or {}).get("artifacts", []),
                 "evidence_paths": inner_data.get("evidence_paths") or [],
-                **({"output_workspace": inner_data["output_workspace"]} if inner_data.get("output_workspace") else {}),
-                **({"artifact_root": inner_data["artifact_root"]} if inner_data.get("artifact_root") else {}),
+                **(
+                    {"output_workspace": inner_data["output_workspace"]}
+                    if inner_data.get("output_workspace")
+                    else {}
+                ),
+                **(
+                    {"artifact_root": inner_data["artifact_root"]}
+                    if inner_data.get("artifact_root")
+                    else {}
+                ),
                 "program_result": inner_data.get("program_result"),
                 "validation_result": inner_data.get("validation_result"),
                 "rollback_mode": inner_data.get("rollback_mode", "none"),

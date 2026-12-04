@@ -38,7 +38,7 @@ _PLAN_FIELDS = {
 def _point(value: Any, field: str) -> list[float]:
     if not isinstance(value, list) or len(value) != 2:
         raise ValueError(f"{field} must contain exactly two coordinates")
-    if any(not isinstance(item, (int, float)) or isinstance(item, bool) for item in value):
+    if any(not isinstance(item, int | float) or isinstance(item, bool) for item in value):
         raise ValueError(f"{field} coordinates must be numbers")
     point = [float(item) for item in value]
     if not all(math.isfinite(item) for item in point):
@@ -118,7 +118,7 @@ def validate_design_plan(value: Any) -> dict[str, Any]:
                 "parameters": dict(parameters),
             }
             if "angle" in raw:
-                if not isinstance(raw["angle"], (int, float)) or isinstance(raw["angle"], bool):
+                if not isinstance(raw["angle"], int | float) or isinstance(raw["angle"], bool):
                     raise ValueError(f"operations[{index}].angle must be a number")
                 angle = float(raw["angle"])
                 if not math.isfinite(angle):
