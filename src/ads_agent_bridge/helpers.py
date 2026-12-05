@@ -1,14 +1,25 @@
-"""Thin official-SDK helpers injected into isolated ADS copy_solve programs."""
+"""Thin official-SDK and Momentum EM helpers injected into isolated ADS copy_solve programs."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import os
+import re
 import shutil
+import signal
+import subprocess
 import time
+from collections.abc import Sequence
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
+
+_MOMENTUM_PROJECT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+_CITI_PORTS_RE = re.compile(r"^CONSTANT\s+NBR_OF_PORTS\s+(\d+)\s*$")
+_CITI_FREQUENCIES_RE = re.compile(r"^VAR\s+freq\s+MAG\s+(\d+)\s*$", re.IGNORECASE)
+_CITI_DATA_RE = re.compile(r"^DATA\s+(\S+)\s+RI\s*$", re.IGNORECASE)
 
 
 def _to_json_scalar(value: Any) -> Any:
@@ -32,6 +43,282 @@ def _to_json_scalar(value: Any) -> Any:
     if isinstance(value, str | bool) or value is None:
         return value
     return str(value)
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def find_ads_mom_wrapper(install_root: str | Path | None = None) -> list[str]:
+    """Locate the installed Keysight ADS ``adsMomWrapper`` command vector."""
+    root = str(
+        install_root or os.environ.get("HPEESOF_DIR") or os.environ.get("ADS_ROOT") or ""
+    ).strip()
+    if not root:
+        raise FileNotFoundError(
+            "ADS installation root (install_root or HPEESOF_DIR) is required for adsMomWrapper"
+        )
+    binary_root = Path(root) / "bin"
+    candidates = [
+        binary_root / "adsMomWrapper",
+        binary_root / "adsMomWrapper.exe",
+        binary_root / "adsMomWrapper.bat",
+        binary_root / "adsMomWrapper.cmd",
+    ]
+    selected = next((candidate for candidate in candidates if candidate.is_file()), None)
+    if selected is None:
+        raise FileNotFoundError(f"ADS Momentum adsMomWrapper was not found under {binary_root}")
+    if selected.suffix.casefold() in {".bat", ".cmd"}:
+        command_processor = os.environ.get("COMSPEC") or shutil.which("cmd.exe")
+        if not command_processor:
+            raise RuntimeError("Windows command processor was not found for ADS Momentum")
+        return [command_processor, "/d", "/s", "/c", str(selected)]
+    return [str(selected)]
+
+
+def _float_pair(value: str) -> complex:
+    parts = [item.strip() for item in value.split(",")]
+    if len(parts) != 2:
+        raise ValueError("Momentum CITI RI data must contain exactly two values")
+    real, imaginary = (float(item) for item in parts)
+    if not math.isfinite(real) or not math.isfinite(imaginary):
+        raise ValueError("Momentum CITI contains a non-finite S-parameter value")
+    return complex(real, imaginary)
+
+
+def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
+    """Stop adsMomWrapper and every Momentum solver process it spawned."""
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            capture_output=True,
+            check=False,
+        )
+        return
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=5)
+
+
+def _run_momentum_command(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    popen_options: dict[str, Any] = {}
+    if os.name == "nt":
+        popen_options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        popen_options["start_new_session"] = True
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        **popen_options,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _terminate_process_tree(process)
+        stdout, stderr = process.communicate()
+        raise RuntimeError(
+            f"ADS Momentum timed out after {timeout:g} seconds; solver process tree stopped"
+        ) from exc
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def _momentum_environment(install_root: str | Path | None) -> dict[str, str]:
+    root = str(install_root or os.environ.get("HPEESOF_DIR") or "").strip()
+    if root:
+        try:
+            from .runtime_environment import ads_runtime_environment
+
+            return ads_runtime_environment(root)
+        except ImportError:
+            pass
+    return os.environ.copy()
+
+
+def inspect_citi(path: str | Path) -> dict[str, Any]:
+    """Parse a Momentum ``.cti`` CITIFILE and return finite S-parameter summary facts."""
+    source = Path(path)
+    lines = [line.strip() for line in source.read_text(encoding="utf-8").splitlines()]
+    if not lines or not lines[0].startswith("CITIFILE"):
+        raise ValueError("Momentum result is not a CITI file")
+    port_match = next(
+        (_CITI_PORTS_RE.match(line) for line in lines if _CITI_PORTS_RE.match(line)), None
+    )
+    frequency_match = next(
+        (_CITI_FREQUENCIES_RE.match(line) for line in lines if _CITI_FREQUENCIES_RE.match(line)),
+        None,
+    )
+    if port_match is None or frequency_match is None:
+        raise ValueError("Momentum CITI is missing port or frequency metadata")
+    port_count = int(port_match.group(1))
+    frequency_count = int(frequency_match.group(1))
+    if port_count < 1 or frequency_count < 1:
+        raise ValueError("Momentum CITI declares an empty result")
+
+    data_names = [match.group(1) for line in lines if (match := _CITI_DATA_RE.match(line))]
+    try:
+        list_start = lines.index("VAR_LIST_BEGIN") + 1
+        list_end = lines.index("VAR_LIST_END", list_start)
+    except ValueError as exc:
+        raise ValueError("Momentum CITI is missing its frequency list") from exc
+    frequencies = [float(value) for value in lines[list_start:list_end] if value]
+    if len(frequencies) != frequency_count or not all(
+        math.isfinite(value) for value in frequencies
+    ):
+        raise ValueError("Momentum CITI frequency list does not match its declaration")
+
+    blocks: list[list[complex]] = []
+    cursor = list_end + 1
+    while cursor < len(lines):
+        if lines[cursor] != "BEGIN":
+            cursor += 1
+            continue
+        cursor += 1
+        values: list[complex] = []
+        while cursor < len(lines) and lines[cursor] != "END":
+            if lines[cursor]:
+                values.append(_float_pair(lines[cursor]))
+            cursor += 1
+        if cursor >= len(lines):
+            raise ValueError("Momentum CITI contains an unterminated data block")
+        blocks.append(values)
+        cursor += 1
+    if len(blocks) < len(data_names):
+        raise ValueError("Momentum CITI has fewer data blocks than declarations")
+    data = dict(zip(data_names, blocks, strict=False))
+    required = [
+        f"S[{row},{column}]"
+        for row in range(1, port_count + 1)
+        for column in range(1, port_count + 1)
+    ]
+    missing = [name for name in required if name not in data]
+    if missing:
+        raise ValueError("Momentum CITI is missing S-parameters: " + ", ".join(missing))
+    if any(len(data[name]) != frequency_count for name in required):
+        raise ValueError("Momentum CITI S-parameter length does not match its frequency list")
+
+    indices = sorted({0, frequency_count // 2, frequency_count - 1})
+    samples: dict[str, list[dict[str, float]]] = {}
+    for name in required:
+        samples[name] = [
+            {
+                "frequency_hz": frequencies[index],
+                "real": data[name][index].real,
+                "imag": data[name][index].imag,
+                "magnitude": abs(data[name][index]),
+            }
+            for index in indices
+        ]
+    return {
+        "port_count": port_count,
+        "frequency_count": frequency_count,
+        "frequency_hz": {"start": min(frequencies), "stop": max(frequencies)},
+        "s_parameters": samples,
+    }
+
+
+def run_momentum(
+    work_dir: str | Path,
+    project: str,
+    *,
+    install_root: str | Path | None = None,
+    flags: Sequence[str] = ("-O", "-3D"),
+    timeout: float = 600.0,
+    clean_stale_outputs: bool = True,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Execute ``adsMomWrapper`` on a Momentum input directory and validate its CITI S-parameters."""
+    if not _MOMENTUM_PROJECT_RE.fullmatch(project):
+        raise ValueError("Momentum project basename must be a simple identifier")
+    if not 1 <= timeout <= 3600:
+        raise ValueError("Momentum timeout must be between 1 and 3600 seconds")
+
+    workdir = Path(work_dir).expanduser().resolve()
+    if not workdir.is_dir() or not (workdir / project).is_file():
+        raise FileNotFoundError(
+            f"Momentum working directory is missing generated project input: {workdir / project}"
+        )
+
+    if clean_stale_outputs:
+        for suffix in ("cti", "afs", "sta"):
+            (workdir / f"{project}.{suffix}").unlink(missing_ok=True)
+
+    wrapper = find_ads_mom_wrapper(install_root)
+    run_env = dict(env) if env is not None else _momentum_environment(install_root)
+    completed = _run_momentum_command(
+        [*wrapper, *flags, project, project],
+        cwd=workdir,
+        env=run_env,
+        timeout=timeout,
+    )
+    log = "\n".join(part for part in (completed.stdout, completed.stderr) if part)
+    (workdir / "momentum-runtime.log").write_text(log, encoding="utf-8")
+    if completed.returncode != 0 or "S-parameter simulation finished" not in log:
+        raise RuntimeError("ADS Momentum did not complete S-parameter generation: " + log[-1000:])
+
+    artifacts: dict[str, dict[str, Any]] = {}
+    for suffix in ("cti", "afs", "sta"):
+        artifact = workdir / f"{project}.{suffix}"
+        if not artifact.is_file() or artifact.stat().st_size == 0:
+            raise RuntimeError(f"ADS Momentum did not create {artifact.name}")
+        artifacts[artifact.name] = {
+            "path": str(artifact),
+            "bytes": artifact.stat().st_size,
+            "sha256": _file_sha256(artifact),
+        }
+
+    citi = inspect_citi(workdir / f"{project}.cti")
+    return {
+        "status": "passed",
+        "project": project,
+        "work_dir": str(workdir),
+        "artifacts": artifacts,
+        "result": citi,
+        "warnings": {
+            "log_error_markers": log.count("--- ERROR"),
+            "dataset_export_failed": "Could not create dataset" in log,
+        },
+    }
+
+
+def adsMomWrapper(  # noqa: N802
+    work_dir: str | Path,
+    project: str,
+    *,
+    install_root: str | Path | None = None,
+    flags: Sequence[str] = ("-O", "-3D"),
+    timeout: float = 600.0,
+    clean_stale_outputs: bool = True,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Alias for :func:`run_momentum` matching Keysight's ``adsMomWrapper`` executable name."""
+    return run_momentum(
+        work_dir,
+        project,
+        install_root=install_root,
+        flags=flags,
+        timeout=timeout,
+        clean_stale_outputs=clean_stale_outputs,
+        env=env,
+    )
 
 
 def summarize_dataset_blocks(
@@ -65,7 +352,7 @@ def summarize_dataset_blocks(
 
 
 class AdsCopySolveHelpers:
-    """Ergonomic thin wrappers around official Keysight ADS Python & edatoolbox APIs."""
+    """Ergonomic thin wrappers around official Keysight ADS Python, edatoolbox, and Momentum APIs."""
 
     def __init__(
         self,
@@ -88,6 +375,50 @@ class AdsCopySolveHelpers:
             tmp = self._progress_path.with_name(f".{self._progress_path.name}.tmp")
             tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
             tmp.replace(self._progress_path)
+
+    def inspect_citi(self, path: str | Path) -> dict[str, Any]:
+        """Parse a Momentum ``.cti`` CITIFILE into finite S-parameter summary facts."""
+        return inspect_citi(path)
+
+    def run_momentum(
+        self,
+        work_dir: str | Path,
+        project: str,
+        *,
+        install_root: str | Path | None = None,
+        flags: Sequence[str] = ("-O", "-3D"),
+        timeout: float = 600.0,
+        clean_stale_outputs: bool = True,
+    ) -> dict[str, Any]:
+        """Run ``adsMomWrapper`` inside an isolated copy_solve workspace and archive summary artifacts."""
+        self.emit_progress(
+            "simulating", f"Running adsMomWrapper on Momentum project {project}", project=project
+        )
+        summary = run_momentum(
+            work_dir,
+            project,
+            install_root=install_root,
+            flags=flags,
+            timeout=timeout,
+            clean_stale_outputs=clean_stale_outputs,
+        )
+        self.emit_progress("postprocess", f"Parsed Momentum CITI for {project}", project=project)
+        art_root_raw = self._context.get("artifact_root")
+        if art_root_raw:
+            art_root = Path(str(art_root_raw))
+            art_root.mkdir(parents=True, exist_ok=True)
+            cti_src = Path(summary["work_dir"]) / f"{project}.cti"
+            if cti_src.is_file():
+                cti_dst = art_root / cti_src.name
+                if cti_dst.resolve() != cti_src.resolve():
+                    shutil.copy2(cti_src, cti_dst)
+                summary["artifact_citi_path"] = str(cti_dst)
+            mom_summary_path = art_root / "momentum_summary.json"
+            summary["momentum_summary_path"] = str(mom_summary_path)
+            mom_summary_path.write_text(
+                json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return summary
 
     def run_schematic_sim(
         self,

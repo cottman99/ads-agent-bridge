@@ -174,8 +174,7 @@ def copy_agent_auth(source: Path, destination: Path, agent: str) -> None:
 
 def package_path(paths: Paths, package: str, relative: str) -> Path:
     code = (
-        "from importlib.resources import files; "
-        f"print(files({package!r}).joinpath({relative!r}))"
+        f"from importlib.resources import files; print(files({package!r}).joinpath({relative!r}))"
     )
     return Path(run_checked([str(paths.runtime_python), "-c", code]))
 

@@ -1,49 +1,24 @@
 # Administration and live sessions
 
-Use this reference only for setup, repair, diagnosis, explicit live launch,
-modal dialogs, or session lifetime management.
+Use this reference only for setup, repair, diagnosis, add-on upgrades, or checking live ADS DE/DDS profiles.
 
 Start read-only:
 
 ```text
 ads-agent doctor --no-ping
 ads-agent instances list
+ads-agent profiles
 ```
 
-Run `ads-agent setup` only when setup or repair is in scope. With multiple
-installations, require an explicit instance.
+Run `ads-agent setup` only when setup or repair is in scope. With multiple ADS installations, pass an explicit `--ads-root` or select the default with `ads-agent instances use <instance-id>`.
 
-Launch only an existing explicit workspace:
+Install or upgrade the DE/DDS add-on (automatically prunes stale `.py` files from previous versions):
 
 ```text
-ads-agent --pretty launch --ads <instance-id> --workspace <path> --slot <slot>
-ads-agent --pretty bridge runtime-snapshot --slot <slot> --profile de
+ads-agent addon install
+ads-agent addon status
 ```
 
-On Linux, supply the intended display. Use `--reuse-existing` only after the
-Bridge confirms the same ADS installation and the same workspace (or no bound
-workspace). Prefer one compact runtime snapshot; request full detail only for a
-bounded window or DDS-file inventory. Launching DE neither launches nor proves
-DDS readiness.
+After restarting ADS DE or DDS, right-click in any schematic, layout, symbol, workspace tree, or DDS window and click **`Copy for AI`** to copy a `[ADS · ...](eda://c/<id>)` link backed by `<ads_data_dir>/contexts/<id>.json`.
 
-For copied Context:
-
-```text
-ads-agent bridge context-get <handle> --slot <slot> --profile <de|dds>
-ads-agent bridge context-refresh <handle> --slot <slot> --profile <de|dds>
-```
-
-Do not launch a replacement session merely to make a stale or mismatched handle
-resolve. Establish the intended existing slot/profile or stop.
-
-For a blocking dialog, inspect first. Use the embedded dialog lane after Bridge
-readiness, or the Host UI lane only for one nonce-bound pre-bridge window.
-Require a fresh fingerprint, bounded risk, explicit authorization class, and
-expected outcome. Never act by title alone, blind coordinate, or stale image.
-
-Finish with the requested lifetime action:
-
-```text
-ads-agent disconnect --slot <slot>  # leave ADS running
-ads-agent shutdown --slot <slot>    # native safe exit, agent-owned only
-```
+Resolve persisted context references via Runtime (`eda.context`) without waking or polling live ADS. Keep proprietary manuals and customer workspace data outside public repositories.

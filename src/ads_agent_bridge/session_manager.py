@@ -549,20 +549,6 @@ def launch(
 ) -> dict[str, Any]:
     instance = select_instance(instance_id)
     normalized_slot = normalize_slot(slot or default_slot(instance))
-    from eda_bridge_runtime.execution_scope import current_execution
-
-    if current_execution() is None and not dry_run:
-        return _submit_session(
-            "session.launch",
-            normalized_slot,
-            {
-                "instance": instance.instance_id,
-                "workspace": str(workspace),
-                "display": display,
-                "timeout_seconds": wait_seconds,
-                "reuse_existing": reuse_existing,
-            },
-        )
     with _slot_operation_lock(normalized_slot):
         return _launch_locked(
             instance,
@@ -798,37 +784,8 @@ def shutdown(slot: str | None = None, wait_seconds: float = 30.0) -> dict[str, A
             )
         slot = str(candidates[0]["slot"])
     normalized = normalize_slot(slot)
-    from eda_bridge_runtime.execution_scope import current_execution
-
-    if current_execution() is None:
-        return _submit_session("session.shutdown", normalized, {"timeout_seconds": wait_seconds})
     with _slot_operation_lock(normalized):
         return _shutdown_locked(normalized, wait_seconds)
-
-
-def _submit_session(operation: str, slot: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Public session helpers use the same admission path as Runtime clients."""
-    import uuid
-
-    from eda_bridge_runtime import RequestEnvelope
-
-    from .runtime_adapter import build_runtime, default_ledger_path
-
-    response = build_runtime(default_ledger_path()).execute(
-        RequestEnvelope(
-            purpose="Execute the requested ADS session operation: " + operation,
-            target={"eda": "keysight-ads", "slot": slot},
-            operation=operation,
-            payload={**payload, "mutating": True},
-            idempotency_key="session-" + uuid.uuid4().hex,
-        )
-    )
-    if response.status != "passed":
-        result = response.result.get("data", {}).get("bridge")
-        if result:
-            return {**result, "run_id": response.run_id, "execution_error": response.error}
-        raise SessionError((response.error or {}).get("message", "Session operation failed"))
-    return response.result["data"]["bridge"]
 
 
 def _shutdown_locked(normalized: str, wait_seconds: float) -> dict[str, Any]:

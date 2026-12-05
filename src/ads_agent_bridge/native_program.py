@@ -23,7 +23,7 @@ from eda_bridge_runtime.promotion import promote_paths
 from eda_bridge_runtime.retention import retain_stage
 
 from .config import select_instance
-from .design_plan import _environment, _result, workspace_fingerprint
+from .workspace_utils import _environment, _result, workspace_fingerprint
 
 _RUNTIMES = {"de": "ads.python.de", "dds": "ads.python.dds"}
 

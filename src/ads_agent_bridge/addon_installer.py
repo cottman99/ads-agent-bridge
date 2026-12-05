@@ -15,6 +15,13 @@ from .paths import data_dir
 ADDON_NAME = "AdsAgentBridge"
 CONFIG_FILES = {"de": "eesof_addons.xml", "dds": "dds_addons.xml"}
 ENTRYPOINT_FILES = {"de": "de_entrypoint.py", "dds": "dds_entrypoint.py"}
+VENDORED_KERNEL_FILES: tuple[str, ...] = (
+    "admission.py",
+    "errors.py",
+    "lease.py",
+    "native_program.py",
+    "python_execution.py",
+)
 
 
 def default_ads_config_dir() -> Path:
@@ -79,6 +86,22 @@ def _windows_registry_homes() -> list[Path]:
     return result
 
 
+def _prune_stale_python_files(directory: Path, expected_names: set[str]) -> list[str]:
+    pruned: list[str] = []
+    for existing in sorted(directory.glob("*.py")):
+        if existing.name not in expected_names:
+            existing.unlink(missing_ok=True)
+            pruned.append(str(existing))
+    pycache = directory / "__pycache__"
+    if pycache.is_dir():
+        expected_stems = {Path(name).stem for name in expected_names}
+        for cached in sorted(pycache.glob("*.pyc")):
+            stem = cached.name.split(".", 1)[0]
+            if stem not in expected_stems:
+                cached.unlink(missing_ok=True)
+    return pruned
+
+
 def install_addon(
     config_directory: Path | None = None, profiles: tuple[str, ...] = ("de", "dds")
 ) -> dict[str, Any]:
@@ -88,12 +111,15 @@ def install_addon(
     source = files("ads_agent_bridge.addon").joinpath("AdsAgentBridge")
     addon_dir.mkdir(parents=True, exist_ok=True)
     copied: list[str] = []
+    expected_addon_files: set[str] = set()
     for item in source.iterdir():
         if item.name.endswith(".py"):
+            expected_addon_files.add(item.name)
             target = addon_dir / item.name
             with item.open("rb") as input_stream, target.open("wb") as output_stream:
                 shutil.copyfileobj(input_stream, output_stream)
             copied.append(str(target))
+    pruned = _prune_stale_python_files(addon_dir, expected_addon_files)
     kernel = addon_dir / "execution_kernel"
     kernel.mkdir(exist_ok=True)
     (kernel / "__init__.py").write_text(
@@ -101,16 +127,11 @@ def install_addon(
         encoding="utf-8",
     )
     runtime_source = files("eda_bridge_runtime")
-    for name in (
-        "admission.py",
-        "errors.py",
-        "lease.py",
-        "native_program.py",
-        "python_execution.py",
-    ):
+    for name in VENDORED_KERNEL_FILES:
         target = kernel / name
         target.write_bytes(runtime_source.joinpath(name).read_bytes())
         copied.append(str(target))
+    pruned.extend(_prune_stale_python_files(kernel, {"__init__.py", *VENDORED_KERNEL_FILES}))
     entrypoints = {
         profile: (addon_dir / ENTRYPOINT_FILES[profile]).resolve() for profile in profiles
     }
@@ -128,6 +149,7 @@ def install_addon(
         "entrypoint": str(compatibility_entrypoint),
         "entrypoints": {profile: str(path) for profile, path in entrypoints.items()},
         "copied": copied,
+        "pruned": pruned,
         "registrations": records,
     }
 

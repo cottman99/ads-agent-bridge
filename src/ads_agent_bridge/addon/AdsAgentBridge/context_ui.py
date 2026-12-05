@@ -1,9 +1,9 @@
-"""DE and DDS menu adapters for bounded ADS context capture."""
+"""Single-action DE and DDS menu adapters for ``Copy for AI`` context capture."""
 
 from __future__ import annotations
 
 import contextlib
-import json
+from typing import Any
 
 try:
     from PySide6 import QtWidgets
@@ -14,17 +14,23 @@ except ImportError:
         from qtpy import QtWidgets
 
 
-MENU_NAME = "ADS Context"
-ACTION_NAME = "Copy ADS Context"
-ANNOTATE_ACTION_NAME = "Annotate Selection (EDA Agent)"
+MENU_NAME = "ADS Agent"
+ACTION_NAME = "Copy for AI"
 DE_POPUP_CALLBACK = "AdsAgentBridge.Context.DesignPopup"
 DE_MAIN_POPUP_CALLBACK = "AdsAgentBridge.Context.WorkspacePopup"
 QT_MENU_OBJECT_NAME = "AdsAgentBridge.Context.Menu"
-QT_ACTION_OBJECT_NAME = "AdsAgentBridge.Context.Action"
-QT_ANNOTATE_OBJECT_NAME = "AdsAgentBridge.Context.Annotate"
+QT_ACTION_OBJECT_NAME = "AdsAgentBridge.Context.CopyForAI"
+
+_LEGACY_ACTION_NAMES = (
+    ACTION_NAME,
+    "Copy ADS Context",
+    "Annotate Selection (EDA Agent)",
+    "Annotate Selection (vNext)",
+    "Show EDA Agent Panel",
+)
 
 
-def _safe_call(value, name, *args):
+def _safe_call(value: Any, name: str, *args: Any) -> Any:
     method = getattr(value, name, None)
     if not callable(method):
         return None
@@ -32,23 +38,22 @@ def _safe_call(value, name, *args):
 
 
 class ContextUi:
-    """Own callback registrations and menu objects for one ADS profile."""
+    """Own callback registrations and the single ``Copy for AI`` menu action for one ADS profile."""
 
-    def __init__(self, profile, registry, staging=None):
+    def __init__(self, profile: str, registry: Any) -> None:
         self.profile = profile
         self.registry = registry
-        self.staging = staging
-        self._de_app = None
-        self._de_module = None
-        self._de_app_module = None
-        self._dds_module = None
-        self._dds_app = None
-        self._dds_callbacks = []
-        self._de_menus = []
-        self._last_error = None
-        self._surfaces = {}
+        self._de_app: Any = None
+        self._de_module: Any = None
+        self._de_app_module: Any = None
+        self._dds_module: Any = None
+        self._dds_app: Any = None
+        self._dds_callbacks: list[tuple[str, Any, Any]] = []
+        self._de_menus: list[Any] = []
+        self._last_error: str | None = None
+        self._surfaces: dict[str, str] = {}
 
-    def setup(self, addon=None):
+    def setup(self, addon: Any = None) -> None:
         del addon
         try:
             if self.profile == "de":
@@ -62,14 +67,14 @@ class ContextUi:
             raise
         self._publish_status("ready")
 
-    def stop(self):
+    def stop(self) -> None:
         if self.profile == "de":
             self._stop_de()
         elif self.profile == "dds":
             self._stop_dds()
         self._publish_status("stopped")
 
-    def status(self):
+    def status(self) -> dict[str, Any]:
         return {
             "state": "error" if self._last_error else "ready",
             "profile": self.profile,
@@ -79,13 +84,13 @@ class ContextUi:
             "surfaces": dict(self._surfaces),
         }
 
-    def _publish_status(self, state):
+    def _publish_status(self, state: str) -> None:
         status = self.status()
         status["state"] = state if not self._last_error else "error"
         self.registry.set_ui_status(status)
 
-    def _guard(self, callback):
-        def wrapped(*args, **kwargs):
+    def _guard(self, callback: Any) -> Any:
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
             try:
                 return callback(*args, **kwargs)
             except Exception as exc:
@@ -96,29 +101,25 @@ class ContextUi:
 
         return wrapped
 
-    def _copy_text(self, text: str) -> None:
+    def _copy_to_clipboard(self, text: str) -> bool:
         application = QtWidgets.QApplication.instance()
         if application is None:
-            return
-        clipboard = application.clipboard()
-        if clipboard is not None:
-            clipboard.setText(text)
-
-    def _copy(self, envelope):
-        text = envelope.get("eda_context_ref", envelope["context_ref"])["text"]
-        application = QtWidgets.QApplication.instance()
-        if application is None:
-            raise RuntimeError("Qt application is unavailable")
+            return False
         clipboard = application.clipboard()
         if clipboard is None:
-            raise RuntimeError("Qt clipboard is unavailable")
+            return False
         clipboard.setText(text)
-        print(f"ADS Agent context copied: {text}")
-        return envelope
+        return True
+
+    def _copy(self, context_ref: dict[str, Any]) -> dict[str, Any]:
+        markdown = str(context_ref["markdown"])
+        self._copy_to_clipboard(markdown)
+        print(f"ADS Agent context copied: {markdown}")
+        return context_ref
 
     # -- Design Environment -------------------------------------------------
 
-    def _setup_de(self):
+    def _setup_de(self) -> None:
         from keysight.ads import de
         from keysight.ads.de import app as de_app
 
@@ -140,7 +141,7 @@ class ContextUi:
             ),
         }
 
-    def _remove_de_callbacks(self):
+    def _remove_de_callbacks(self) -> None:
         if self._de_app is None:
             return
         for method_name, callback_name in (
@@ -150,148 +151,25 @@ class ContextUi:
             with contextlib.suppress(Exception):
                 _safe_call(self._de_app, method_name, callback_name)
 
-    def _stop_de(self):
+    def _stop_de(self) -> None:
         self._remove_de_callbacks()
         self._de_menus = []
         self._de_app = None
 
-    def _format_selection_handle(self, g: dict, *, include_note: bool = False) -> str:
-        ref_id = str(g.get("ref_id") or g.get("label") or "S1").strip()
-        cv = str(g.get("cellview") or "ads").strip()
-        if cv.count(":") >= 2:
-            _lib, cell, view = cv.split(":", 2)
-            short_cv = f"{cell}:{view}" if cell or view else cv
-        else:
-            short_cv = cv
-        sel = g.get("selection") or []
-        sel_part = ""
-        if len(sel) > 3:
-            sel_part = f"{len(sel)}objs"
-        elif sel:
-            names = [
-                str(s.get("id") or s.get("name") or s.get("type") or "").strip() for s in sel[:3]
-            ]
-            sel_part = ",".join(n for n in names if n)
-        target = f"{short_cv}/{sel_part}" if sel_part else short_cv
-        if len(target) > 56:
-            target = target[:55] + "…"
-        handle = f"[@eda:{ref_id} {target}]"
-        if include_note:
-            note = str(g.get("note") or "").strip()
-            if note:
-                return f"{handle} {note}"
-        return handle
-
-    def _format_batch_clipboard(self, snap: dict, *, intent: str = "batch") -> str:
-        groups = snap.get("groups") or []
-        if not groups:
-            return ""
-        if intent == "single":
-            last = groups[-1]
-            return self._format_selection_handle(last, include_note=bool(last.get("note")))
-        lines = [self._format_selection_handle(g, include_note=True) for g in groups]
-        refs = [
-            str(g.get("ref_id") or g.get("label") or "").strip()
-            for g in groups
-            if g.get("ref_id") or g.get("label")
-        ]
-        lines.append(
-            f"(Use eda.context(refs={json.dumps(refs)}) to resolve exact geometry & fingerprints.)"
-        )
-        return "\n".join(lines)
-
-    def _dispatch_current_batch(self) -> None:
-        if self.staging is None or self.staging.count() <= 0:
-            return
-        snap = self.staging.dispatch(copy_intent="batch")
-        clip_text = self._format_batch_clipboard(snap, intent="batch")
-        if clip_text:
-            with contextlib.suppress(Exception):
-                app = QtWidgets.QApplication.instance()
-                if app is not None and app.clipboard() is not None:
-                    app.clipboard().setText(clip_text)
-
-    def _design_from_window(self, window):
+    def _design_from_window(self, window: Any) -> Any:
         design = self._de_app_module.get_design_in_uu_from_window(window)
         if design is None:
             raise RuntimeError("the selected ADS window has no editable design")
         return design
 
-    def _capture_de_window(self, window):
+    def _capture_de_window(self, window: Any) -> dict[str, Any]:
         return self._copy(self.registry.capture_design(self._design_from_window(window), window))
 
-    def _de_action(self, action, window):
+    def _de_action(self, action: Any, window: Any) -> dict[str, Any]:
         del action
         return self._capture_de_window(window)
 
-    def _annotate_de_window(self, action, window):
-        del action
-        if self.staging is None:
-            return self._capture_de_window(window)
-        try:
-            from .context import compute_cellview_fingerprint
-            from .popover import show_annotation_popover
-        except ImportError:
-            from context import compute_cellview_fingerprint
-            from popover import show_annotation_popover
-
-        design = self._design_from_window(window)
-        envelope = self.registry.capture_design(design, window, "popover-vnext")
-        identity = envelope.get("target", {}).get("identity", {})
-        cellview = envelope.get("target", {}).get("display_name") or ""
-        workspace = identity.get("workspace_path") or self._workspace_path()
-        selection_info = envelope.get("selection") or {}
-        items = list(selection_info.get("items") or [])
-        fingerprint = compute_cellview_fingerprint(design)
-        layers = sorted({item.get("layer") for item in items if item.get("layer")})
-        layer_str = f" ({', '.join(layers[:3])})" if layers else ""
-        if items:
-            summary_text = f"{len(items)} selected{layer_str} · {cellview}"
-        else:
-            summary_text = f"active design · {cellview}"
-
-        def _stage(note_text: str, *, copy_intent: str = "single"):
-            up = self.staging.upsert_group(
-                {
-                    "eda": "ads",
-                    "workspace": workspace,
-                    "cellview": cellview,
-                    "cellview_fingerprint": fingerprint,
-                    "selection": items,
-                    "bbox_uu": selection_info.get("bbox_uu"),
-                    "note": note_text,
-                    "copy_intent": copy_intent,
-                }
-            )
-            if copy_intent in ("single", "batch"):
-                clip_text = self._format_batch_clipboard(up["batch"], intent=copy_intent)
-                if clip_text:
-                    self._copy_text(clip_text)
-
-        def _dispatch(note_text: str):
-            _stage(note_text, copy_intent="none")
-            self._dispatch_current_batch()
-
-        def _remove_group(group_id: str):
-            _removed, updated = self.staging.delete_group(group_id)
-            return list(updated.get("groups") or [])
-
-        snap = self.staging.snapshot()
-        current_groups = list(snap.get("groups") or [])
-
-        show_annotation_popover(
-            group_label=self.staging.next_label(),
-            summary_text=summary_text,
-            staged_count=len(current_groups),
-            staged_groups=current_groups,
-            on_stage=_stage,
-            on_dispatch=_dispatch,
-            on_clear=self.staging.clear,
-            on_remove_group=_remove_group,
-        )
-        return self.staging.snapshot()
-
-    def _supported_de_window(self, window_or_definition):
+    def _supported_de_window(self, window_or_definition: Any) -> bool:
         window_type = getattr(window_or_definition, "window_type", None)
         window_types = self._de_app_module.WindowType
         supported = {
@@ -305,27 +183,15 @@ class ContextUi:
         }
         return window_type in supported
 
-    def _replace_native_action(self, menu):
-        for name in (
-            ANNOTATE_ACTION_NAME,
-            "Annotate Selection (vNext)",
-            "Show EDA Agent Panel",
-            ACTION_NAME,
-        ):
+    def _replace_native_action(self, menu: Any) -> None:
+        for name in _LEGACY_ACTION_NAMES:
             existing = _safe_call(menu, "find_action", name)
             if existing is not None:
                 _safe_call(menu, "remove_action", existing)
-        if self.staging is not None:
-            # Intentionally do NOT hardcode a default shortcut: users trigger via
-            # right-click immediately or bind any custom key in ADS Hot Key Configuration.
-            annotate_action = self._de_app_module.Action(
-                ANNOTATE_ACTION_NAME, self._guard(self._annotate_de_window), None
-            )
-            menu.add_action(annotate_action)
         action = self._de_app_module.Action(ACTION_NAME, self._guard(self._de_action), None)
         menu.add_action(action)
 
-    def generate_de_menu(self, addon, win_def):
+    def generate_de_menu(self, addon: Any, win_def: Any) -> None:
         del addon
         if not self._supported_de_window(win_def):
             return
@@ -341,12 +207,12 @@ class ContextUi:
         if context_menu not in self._de_menus:
             self._de_menus.append(context_menu)
 
-    def _de_popup(self, popup_menu, window):
+    def _de_popup(self, popup_menu: Any, window: Any) -> None:
         if not self._supported_de_window(window):
             return
         self._replace_native_action(popup_menu)
 
-    def _workspace_path(self):
+    def _workspace_path(self) -> str:
         try:
             if self._de_module.workspace_is_open():
                 return str(self._de_module.active_workspace().path)
@@ -354,7 +220,7 @@ class ContextUi:
             pass
         return ""
 
-    def _de_main_popup(self, popup_menu, widget):
+    def _de_main_popup(self, popup_menu: Any, widget: Any) -> None:
         del widget
         experimental = getattr(self._de_app_module, "experimental", None)
         selected = (
@@ -382,7 +248,7 @@ class ContextUi:
 
     # -- Data Display -------------------------------------------------------
 
-    def _setup_dds(self):
+    def _setup_dds(self) -> None:
         from keysight.ads import dds
         from keysight.ads.dds import app as dds_app
 
@@ -392,12 +258,12 @@ class ContextUi:
         self._register_dds_callback("popup", self._guard(self._dds_popup_callback))
         self._surfaces = {"dds-window": "available"}
 
-    def _register_dds_callback(self, kind, callback):
+    def _register_dds_callback(self, kind: str, callback: Any) -> None:
         register = getattr(self._dds_app, f"register_{kind}_callback")
         token = register(callback)
         self._dds_callbacks.append((kind, token, callback))
 
-    def _stop_dds(self):
+    def _stop_dds(self) -> None:
         for kind, token, callback in reversed(self._dds_callbacks):
             unregister = getattr(self._dds_app, f"unregister_{kind}_callback", None)
             if not callable(unregister):
@@ -409,20 +275,23 @@ class ContextUi:
                     unregister(callback)
         self._dds_callbacks = []
 
-    def _dds_window_callback(self, dds_file, window, change):
+    def _dds_window_callback(self, dds_file: Any, window: Any, change: Any) -> None:
         opened = getattr(self._dds_app.WindowChange, "OPENED", None)
         if change is opened or change == opened:
             self._add_dds_window_menu(dds_file, window)
 
-    def _remove_qt_action(self, menu):
+    def _remove_qt_action(self, menu: Any) -> None:
         for action in list(menu.actions()):
             try:
-                if action.objectName() == QT_ACTION_OBJECT_NAME:
+                if (
+                    action.objectName() == QT_ACTION_OBJECT_NAME
+                    or action.text() in _LEGACY_ACTION_NAMES
+                ):
                     menu.removeAction(action)
             except Exception:
                 pass
 
-    def _add_dds_window_menu(self, dds_file, window):
+    def _add_dds_window_menu(self, dds_file: Any, window: Any) -> None:
         main_window = self._dds_app.get_pyside_main_window(window)
         if main_window is None:
             return
@@ -435,10 +304,10 @@ class ContextUi:
             self._guard(lambda *_ignored, file=dds_file, win=window: self._capture_dds(file, win))
         )
 
-    def _capture_dds(self, dds_file, window):
+    def _capture_dds(self, dds_file: Any, window: Any) -> dict[str, Any]:
         return self._copy(self.registry.capture_dds(dds_file, window))
 
-    def _dds_popup_callback(self, menu, dds_file, window, position):
+    def _dds_popup_callback(self, menu: Any, dds_file: Any, window: Any, position: Any) -> None:
         del position
         if dds_file is None or window is None:
             return

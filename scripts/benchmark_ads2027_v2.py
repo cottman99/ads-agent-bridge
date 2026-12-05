@@ -300,7 +300,7 @@ def official_config(paths: Paths, display: str, license_value: str) -> str:
             f"DISPLAY = {json.dumps(display)}",
             f"LD_LIBRARY_PATH = {json.dumps(library_path)}",
             f"ADS_LICENSE_FILE = {json.dumps(license_value)}",
-            f'PATH = {json.dumps(ads + "/bin:" + ads + "/tools/python/bin:/usr/local/bin:/usr/bin:/bin")}',
+            f"PATH = {json.dumps(ads + '/bin:' + ads + '/tools/python/bin:/usr/local/bin:/usr/bin:/bin')}",
             "",
         )
     )

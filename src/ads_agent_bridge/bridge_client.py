@@ -97,36 +97,10 @@ def request(
 ) -> dict[str, Any]:
     from eda_bridge_runtime.execution_scope import current_execution
 
-    from .addon.AdsAgentBridge.contracts import capability_specs
-
-    spec = next((item for item in capability_specs() if item["id"] == command), None)
-    if spec and spec["mutates"] and not args.get("admission"):
+    if not args.get("admission"):
         active = current_execution()
         if active:
             args = {**args, **active}
-        else:
-            import uuid
-
-            from eda_bridge_runtime import RequestEnvelope
-
-            from .runtime_adapter import build_runtime
-
-            response = build_runtime(runtime_dir() / "execution.sqlite3").execute(
-                RequestEnvelope(
-                    purpose=str(args.get("purpose") or f"Execute ADS {command}"),
-                    target={"eda": "keysight-ads", "slot": slot, "profile": profile},
-                    operation=command,
-                    payload={**args, "mutating": True, "timeout_seconds": timeout},
-                    idempotency_key=uuid.uuid4().hex,
-                )
-            )
-            if response.status != "passed":
-                return {
-                    "ok": False,
-                    "error": (response.error or {}).get("message"),
-                    "failure": response.error,
-                }
-            return response.result["data"]["bridge"]
     return _request_session(select_session(slot, profile), command, args, timeout)
 
 
