@@ -17,6 +17,7 @@ import secrets
 import socket
 import threading
 import time
+import urllib.parse
 from collections import OrderedDict
 from contextlib import suppress
 from itertools import islice
@@ -25,7 +26,13 @@ from typing import Any
 
 CONTEXT_REF_SCHEMA = "eda.context-ref/v1"
 CONTEXT_URI_PREFIX = "eda://c/"
+DEFAULT_MCP_SERVER_NAME = "eda-bridge-runtime"
+DEFAULT_COPY_LINK_FORMAT = "mcp-resource"
+VALID_COPY_LINK_FORMATS: tuple[str, ...] = ("mcp-resource", "eda", "at")
+
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]\n]+)\]\((eda://c/([a-z0-9]{6,16}))\)")
+MCP_RESOURCE_URI_RE = re.compile(r"\bmcp-resource://([^/\s)]+)/([^\s)?]+)(?:\?[^\s)]*)?")
+AT_MENTION_URI_RE = re.compile(r"@[^\s:]+:(eda://c/([a-z0-9]{6,16}))\b")
 BARE_URI_RE = re.compile(r"\beda://c/([a-z0-9]{6,16})\b")
 CONTEXT_ID_RE = re.compile(r"^[a-z0-9]{6,16}$")
 
@@ -93,11 +100,54 @@ def mint_context_id() -> str:
     return secrets.token_hex(3)
 
 
+def format_copy_link(
+    context_id: str,
+    label: str,
+    *,
+    fmt: str | None = None,
+    server_name: str | None = None,
+) -> str:
+    """Format a captured context link for clipboard copy across native Agent clients.
+
+    - ``mcp-resource`` (default): ``[label](mcp-resource://<server>/eda%3A%2F%2Fc%2F<id>)``
+    - ``eda``: ``[label](eda://c/<id>)``
+    - ``at``: ``@<server>:eda://c/<id>``
+    """
+    cid = str(context_id or "").strip().lower()
+    if not CONTEXT_ID_RE.fullmatch(cid):
+        raise ValueError(f"invalid context id: {context_id!r}")
+    clean_label = str(label or "ADS").replace("]", ")").replace("\r", " ").replace("\n", " ").strip()
+    eff_fmt = (fmt or os.environ.get("EDA_COPY_LINK_FORMAT") or DEFAULT_COPY_LINK_FORMAT).strip().lower()
+    if eff_fmt not in VALID_COPY_LINK_FORMATS:
+        eff_fmt = DEFAULT_COPY_LINK_FORMAT
+    eff_server = (
+        server_name or os.environ.get("EDA_MCP_SERVER_NAME") or DEFAULT_MCP_SERVER_NAME
+    ).strip() or DEFAULT_MCP_SERVER_NAME
+    uri = f"{CONTEXT_URI_PREFIX}{cid}"
+    if eff_fmt == "eda":
+        return f"[{clean_label}]({uri})"
+    if eff_fmt == "at":
+        return f"@{eff_server}:{uri}"
+    encoded_server = urllib.parse.quote(eff_server, safe="")
+    encoded_uri = urllib.parse.quote(uri, safe="")
+    return f"[{clean_label}](mcp-resource://{encoded_server}/{encoded_uri})"
+
+
 def extract_context_id(value: str) -> str:
-    """Extract a validated context id from a raw id, ``eda://c/<id>`` URI, or Markdown link."""
+    """Extract a validated context id from a raw id, URI, @mention, or Markdown link."""
     text = str(value or "").strip()
     if not text:
         raise ValueError("context reference id is required")
+    mcp_match = MCP_RESOURCE_URI_RE.search(text)
+    if mcp_match is not None:
+        inner = urllib.parse.unquote(mcp_match.group(2)).strip()
+        if inner.startswith(CONTEXT_URI_PREFIX):
+            cid = inner[len(CONTEXT_URI_PREFIX) :].strip().lower()
+            if CONTEXT_ID_RE.fullmatch(cid):
+                return cid
+    at_match = AT_MENTION_URI_RE.search(text)
+    if at_match is not None:
+        return at_match.group(2)
     md_match = MARKDOWN_LINK_RE.search(text)
     if md_match is not None:
         return md_match.group(3)
