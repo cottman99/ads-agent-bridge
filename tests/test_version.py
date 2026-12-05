@@ -25,9 +25,9 @@ def test_public_release_references_match_package_version():
     for readme_name in ("README.md", "README.zh-CN.md"):
         readme = (root / readme_name).read_text(encoding="utf-8")
         installer_tags = set(re.findall(r"releases/download/(v[^/]+)/install\.(?:sh|ps1)", readme))
-        assert installer_tags == {
-            expected_tag
-        }, f"{readme_name} bootstrap installer tags {installer_tags!r} != {{{expected_tag!r}}}"
+        assert installer_tags == {expected_tag}, (
+            f"{readme_name} bootstrap installer tags {installer_tags!r} != {{{expected_tag!r}}}"
+        )
         assert f"releases/download/{expected_tag}/install.sh" in readme
         assert f"releases/download/{expected_tag}/install.ps1" in readme
 
@@ -60,9 +60,9 @@ def test_github_actions_are_pinned_to_full_commit_shas():
         for action_ref in re.findall(r"^\s*- uses:\s+([^\s#]+)", text, re.MULTILINE):
             _, separator, ref = action_ref.rpartition("@")
             assert separator == "@", f"missing action ref in {workflow.name}: {action_ref}"
-            assert re.fullmatch(
-                r"[0-9a-f]{40}", ref
-            ), f"unpinned action in {workflow.name}: {action_ref}"
+            assert re.fullmatch(r"[0-9a-f]{40}", ref), (
+                f"unpinned action in {workflow.name}: {action_ref}"
+            )
 
 
 def test_bilingual_readmes_share_navigation_and_user_facing_visual_assets():
@@ -113,9 +113,9 @@ def test_bilingual_readmes_share_navigation_and_user_facing_visual_assets():
             "experience.",
             "0.3.0a1",
         ):
-            assert (
-                forbidden_token not in text
-            ), f"{readme_name} still contains obsolete v0.3 token: {forbidden_token}"
+            assert forbidden_token not in text, (
+                f"{readme_name} still contains obsolete v0.3 token: {forbidden_token}"
+            )
 
     assert (root / "docs/assets/readme/social-preview-v2.png").is_file()
 
