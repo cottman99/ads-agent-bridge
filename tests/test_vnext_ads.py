@@ -567,8 +567,10 @@ def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkey
     monkeypatch.setattr("ads_agent_bridge.design_plan.workspace_fingerprint", lambda _p: "b" * 64)
     monkeypatch.setattr(
         "ads_agent_bridge.runtime_adapter.execute_native_program",
-        lambda plan, **_kw: captured_plans.append(plan)
-        or {"program_result": {"ok": True}, "validation_result": {"status": "passed"}},
+        lambda plan, **_kw: (
+            captured_plans.append(plan)
+            or {"program_result": {"ok": True}, "validation_result": {"status": "passed"}}
+        ),
     )
 
     rt = build_runtime(tmp_path / "ledger.sqlite3")
@@ -716,7 +718,7 @@ def test_sdk_docs_indexes_ads_helpers_and_context_manifest_scan(tmp_path: Path) 
     (ext_pdk / "nmos" / "symbol").mkdir(parents=True)
     (ext_pdk / "nmos" / "symbol" / "symbol.oa").write_text("", encoding="utf-8")
     (ws / "lib.defs").write_text(
-        "DEFINE sample_lib ./sample_lib\n" f"DEFINE ext_pdk_lib {ext_pdk}\n",
+        f"DEFINE sample_lib ./sample_lib\nDEFINE ext_pdk_lib {ext_pdk}\n",
         encoding="utf-8",
     )
 
