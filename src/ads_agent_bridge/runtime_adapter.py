@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import shutil
 import socket
 import sys
 import textwrap
@@ -37,7 +38,20 @@ from .docs_kb import get_document
 from .docs_kb import query as query_docs
 from .docs_kb import status as docs_status
 from .native_program import execute_native_program
-from .workspace_utils import workspace_fingerprint
+
+
+def _prune_oldest_dirs(root: Path, *, keep: int = 2) -> None:
+    """Keep at most `keep` newest subdirectories under `root`, removing older ones."""
+    try:
+        dirs = [p for p in root.iterdir() if p.is_dir()]
+    except OSError:
+        return
+    if len(dirs) <= keep:
+        return
+    dirs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    for stale in dirs[keep:]:
+        shutil.rmtree(stale, ignore_errors=True)
+
 
 _OPERATIONS: dict[str, dict[str, Any]] = {
     "bridge.info": {"handler": "_execute_bridge_info", "mutates": False},
@@ -57,9 +71,12 @@ _OPERATIONS: dict[str, dict[str, Any]] = {
 
 _PROMPT_HINT = (
     "Keysight ADS bridge (Protocol v2). Resolve [ADS · ...](eda://c/<id>) refs via context.get; "
-    "use eda.inspect for read-only live queries, eda.live_patch for single-Ctrl+Z live edits "
-    "(optionally with branch_name), and eda.copy_solve with context['helpers'] "
-    "(.run_schematic_sim, .run_momentum, .inspect_citi) for isolated circuit or Momentum EM runs."
+    "use eda.inspect for read-only live queries, eda.run(mode='live') (alias live_patch) as the "
+    "default way to operate directly on the open workspace (open workspace/design in GUI via "
+    "de.open_workspace + de.open_design + ael.call.de_bring_context_to_top_or_open_new_window, "
+    "single-Ctrl+Z live edits, optional same-workspace branch_name), eda.run(mode='background') "
+    "for detached in-place circuit/Momentum solves without cloning the workspace, and "
+    "eda.run(mode='copy_solve') only when an isolated sandbox copy is explicitly needed."
 )
 
 
@@ -781,21 +798,101 @@ class AdsAdapter(Adapter):
         instance = _select_instance_for_request(payload, request.target)
         version = str(instance.product_version or instance.year)
         patch_id = str(payload.get("patch_id") or f"patch_{request.request_id[-8:]}")
+        isolate_copy = bool(payload.get("isolate_copy", True))
         stage_dir_override = payload.get("stage_dir")
-        output_dir = (
-            Path(str(stage_dir_override)).expanduser().resolve()
-            if stage_dir_override
-            else source.parent / f"{source.name}_{patch_id}"
-        )
-        artifact_output = source.parent / f"{source.name}_{patch_id}_artifacts"
-        fp = workspace_fingerprint(source)
+        runs_base = runtime_dir().parent
         normalized_code = _normalize_program_source(code, entrypoint="run")
         validate_code = payload.get("validate_code")
-        val_source = (
-            _normalize_program_source(str(validate_code), entrypoint="validate")
+        val_program = (
+            {
+                "language": "python",
+                "source": _normalize_program_source(str(validate_code), entrypoint="validate"),
+            }
             if isinstance(validate_code, str) and validate_code.strip()
-            else "def validate(api, context):\n    return {'status': 'passed'}\n"
+            else None
         )
+        limits = {
+            "timeout_seconds": max(
+                30,
+                min(86400, int(payload.get("max_runtime_seconds") or 1800)),
+            ),
+            "stall_timeout_seconds": (
+                900
+                if payload.get("stall_timeout_seconds") is None
+                else max(0, min(86400, int(payload["stall_timeout_seconds"])))
+            ),
+            "max_output_bytes": 1048576,
+        }
+
+        if not isolate_copy:
+            artifact_output = (
+                Path(str(stage_dir_override)).expanduser().resolve()
+                if stage_dir_override
+                else runs_base / "runs" / patch_id / "artifacts"
+            )
+            plan = {
+                "schema_version": "eda.native-program/v1",
+                "runtime": f"ads.python.{profile}",
+                "mode": "background",
+                "effect": "mutate",
+                "program": {"language": "python", "source": normalized_code},
+                "scope": {
+                    "resource_kind": "ads-workspace",
+                    "selectors": {
+                        "instance": instance.instance_id,
+                        "version": version,
+                        "profile": profile,
+                    },
+                    "read_paths": [str(source)],
+                    "write_paths": [str(artifact_output)],
+                    "artifacts": ["summary.json"],
+                },
+                "transaction": {
+                    "strategy": "in_place",
+                    "source_fingerprints": {},
+                    "fresh_reopen": False,
+                    "promotion": "none",
+                },
+                "validation": {
+                    "program": val_program,
+                    "required_artifacts": ["summary.json"],
+                },
+                "limits": limits,
+            }
+            result = execute_native_program(
+                plan,
+                redact_paths=False,
+                admission=context.admission,
+            )
+            promoted_art = str(result.get("artifact_root") or artifact_output)
+            return AdapterResult(
+                status="completed",
+                result={
+                    "patch_id": patch_id,
+                    "in_place": True,
+                    "stage_dir": str(artifact_output.parent),
+                    "workspace": str(source),
+                    "output_workspace": str(source),
+                    "artifact_root": promoted_art,
+                    "result": result.get("program_result"),
+                    "validation_result": result.get("validation_result"),
+                    "artifacts": [promoted_art],
+                },
+            )
+
+        # Explicit opt-in isolated copy: keep copies in bounded managed scratch dir (max 3),
+        # never littering *_patch_* copies beside the user's workspace unless stage_dir is set.
+        if stage_dir_override:
+            output_dir = Path(str(stage_dir_override)).expanduser().resolve()
+            artifact_output = output_dir.parent / f"{output_dir.name}_artifacts"
+        else:
+            iso_root = runs_base / "isolated_runs"
+            iso_root.mkdir(parents=True, exist_ok=True)
+            _prune_oldest_dirs(iso_root, keep=2)
+            run_bucket = iso_root / patch_id
+            run_bucket.mkdir(parents=True, exist_ok=True)
+            output_dir = run_bucket / source.name
+            artifact_output = run_bucket / "artifacts"
         plan = {
             "schema_version": "eda.native-program/v1",
             "runtime": f"ads.python.{profile}",
@@ -815,26 +912,15 @@ class AdsAdapter(Adapter):
             },
             "transaction": {
                 "strategy": "adapter_staging",
-                "source_fingerprints": {str(source): fp},
-                "fresh_reopen": True,
-                "promotion": "on_validation",
+                "source_fingerprints": {},
+                "fresh_reopen": bool(val_program is not None),
+                "promotion": "direct",
             },
             "validation": {
-                "program": {"language": "python", "source": val_source},
+                "program": val_program,
                 "required_artifacts": ["summary.json"],
             },
-            "limits": {
-                "timeout_seconds": max(
-                    30,
-                    min(86400, int(payload.get("max_runtime_seconds") or 1800)),
-                ),
-                "stall_timeout_seconds": (
-                    900
-                    if payload.get("stall_timeout_seconds") is None
-                    else max(0, min(86400, int(payload["stall_timeout_seconds"])))
-                ),
-                "max_output_bytes": 1048576,
-            },
+            "limits": limits,
         }
         result = execute_native_program(
             plan,
@@ -846,6 +932,7 @@ class AdsAdapter(Adapter):
             status="completed",
             result={
                 "patch_id": patch_id,
+                "in_place": False,
                 "stage_dir": str(output_dir),
                 "workspace": str(output_dir),
                 "output_workspace": str(output_dir),
@@ -926,11 +1013,6 @@ class AdsDurableService(DurableService):
         if request.operation == "eda.copy_solve":
             patch_id = str(payload.get("patch_id") or f"patch_{request.request_id[-8:]}")
             payload["patch_id"] = patch_id
-            if not payload.get("stage_dir"):
-                ws = _workspace_from_request(payload, target)
-                if ws:
-                    src = Path(ws).expanduser().resolve()
-                    payload["stage_dir"] = str(src.parent / f"{src.name}_{patch_id}")
         return RequestEnvelope(
             protocol=request.protocol,
             request_id=request.request_id,
@@ -950,10 +1032,20 @@ class AdsDurableService(DurableService):
         response = super().handle(prepared)
         if prepared.operation == "eda.copy_solve" and response.status == "accepted":
             patch_id = str(prepared.payload.get("patch_id") or f"patch_{prepared.request_id[-8:]}")
-            stage_dir = str(prepared.payload.get("stage_dir") or "")
+            isolate_copy = bool(prepared.payload.get("isolate_copy", True))
+            runs_base = runtime_dir().parent
+            if prepared.payload.get("stage_dir"):
+                stage_dir = str(Path(str(prepared.payload["stage_dir"])).expanduser().resolve())
+            elif not isolate_copy:
+                stage_dir = str(runs_base / "runs" / patch_id)
+            else:
+                ws = _workspace_from_request(prepared.payload, prepared.target)
+                ws_name = Path(ws).expanduser().resolve().name if ws else "workspace"
+                stage_dir = str(runs_base / "isolated_runs" / patch_id / ws_name)
             data = {
                 "patch_id": patch_id,
                 "job_id": response.job_id,
+                "in_place": not isolate_copy,
                 "stage_dir": stage_dir,
             }
             return ResponseEnvelope(

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0a3 - 2026-12-06
+
+- Fix read-only live ADS probing (`bridge.info` / `session_info`) and `eda.inspect` failing with `ValueError: Native execution requires a Worker admission ticket`: skip admission ticket validation and propagation when `leases` is empty.
+- Eliminate unbounded sibling `*_patch_*` workspace cloning and redundant 4x SHA-256 directory scans + empty validation cold starts:
+  - Support zero-copy `in_place` background execution (`eda.run(mode="background")`, `isolate_copy=False`) directly against the active workspace with artifacts isolated under `<ads_data_dir>/runs/<patch_id>/artifacts`.
+  - Keep opt-in `eda.run(mode="copy_solve")` (`isolate_copy=True`) bounded inside `<ads_data_dir>/isolated_runs/<patch_id>/` (auto-pruned to at most 3 runs unless explicit `stage_dir` is supplied), skipping unnecessary SHA-256 hashing and skipping the 2nd ADS Python launch when `validate_code` is omitted.
+- Accept non-failing `validate_code` return dicts in live patches and native programs without requiring a magic `"status": "passed"` key.
+- Document the official live GUI open-workspace/open-design pattern (`de.open_workspace`, `de.open_design`, `ael.call.de_bring_context_to_top_or_open_new_window`) in ADS prompt hints and `ads-agent-bridge` skill.
+- Require `eda-bridge-runtime>=0.5.0a3,<0.6`.
+
 ## 0.5.0a2 - 2026-12-05
 
 - Emit native capsule-ready copy links by default from **`Copy for AI`** (`[ADS · <Design> · <Selection>](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F<id>)`, configurable via `EDA_COPY_LINK_FORMAT=mcp-resource|eda|at` and `EDA_MCP_SERVER_NAME`) while preserving canonical `eda.context-ref/v1` JSON (`uri: "eda://c/<id>"`).

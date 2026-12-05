@@ -99,7 +99,11 @@ def request(
 
     if not args.get("admission"):
         active = current_execution()
-        if active:
+        if (
+            isinstance(active, dict)
+            and isinstance(active.get("admission"), dict)
+            and active["admission"].get("leases")
+        ):
             args = {**args, **active}
     return _request_session(select_session(slot, profile), command, args, timeout)
 
