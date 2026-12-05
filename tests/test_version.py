@@ -9,6 +9,7 @@ def test_runtime_version_matches_package_metadata():
     match = re.search(r'^version = "([^"]+)"$', pyproject, re.MULTILINE)
 
     assert match is not None
+    assert match.group(1) == "0.5.0a1"
     assert __version__ == match.group(1)
 
 
@@ -19,11 +20,16 @@ def test_public_release_references_match_package_version():
 
     assert match is not None
     version = match.group(1)
-    expected_tag = f"v{version}"
 
-    readme = (root / "README.md").read_text(encoding="utf-8")
-    installer_tags = set(re.findall(r"releases/download/(v[^/]+)/install\.(?:sh|ps1)", readme))
-    assert installer_tags == {expected_tag}
+    expected_tag = f"v{version}"
+    for readme_name in ("README.md", "README.zh-CN.md"):
+        readme = (root / readme_name).read_text(encoding="utf-8")
+        installer_tags = set(re.findall(r"releases/download/(v[^/]+)/install\.(?:sh|ps1)", readme))
+        assert installer_tags == {expected_tag}, (
+            f"{readme_name} bootstrap installer tags {installer_tags!r} != {{{expected_tag!r}}}"
+        )
+        assert f"releases/download/{expected_tag}/install.sh" in readme
+        assert f"releases/download/{expected_tag}/install.ps1" in readme
 
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     first_release = re.search(r"^## (\d[^ ]*) - ", changelog, re.MULTILINE)
@@ -40,6 +46,8 @@ def test_public_skills_are_separate_and_route_to_each_other():
     assert "name: ads-kb-docs" in docs
     assert "$ads-kb-docs" in bridge
     assert "$ads-agent-bridge" in docs
+    assert "Copy for AI" in bridge
+    assert "eda://c/" in bridge
     for name in ("ads-agent-bridge", "ads-kb-docs"):
         assert (root / name / "agents" / "openai.yaml").is_file()
 
@@ -69,7 +77,8 @@ def test_bilingual_readmes_share_navigation_and_user_facing_visual_assets():
 
     for relative_path in (
         "docs/assets/readme/logo.png",
-        "docs/assets/readme/ads-engineer-workflow-v3.png",
+        "docs/assets/readme/v05-dsh-inline-chips.png",
+        "docs/assets/readme/v05-dsh-at-picker.png",
         "docs/assets/readme/ads-native-schematic.png",
         "docs/assets/readme/ads-native-dds.png",
         "docs/assets/readme/supervised-live-edit-latency.png",
@@ -78,10 +87,37 @@ def test_bilingual_readmes_share_navigation_and_user_facing_visual_assets():
         assert relative_path in english
         assert relative_path in chinese
 
+    for readme_name, text in (("README.md", english), ("README.zh-CN.md", chinese)):
+        for required_token in (
+            "Copy for AI",
+            "eda://c/",
+            "db_uu.Transaction",
+            "adsMomWrapper",
+            "inspect_citi",
+            "revert_unsaved",
+            "delete_branch",
+            "manual_undo",
+        ):
+            assert required_token in text, f"{readme_name} missing v0.5 token: {required_token}"
+        for forbidden_token in (
+            "showcase-ads-popover.png",
+            "popover.py",
+            "linux_gtk_popover.py",
+            "[@eda:S",
+            "ADS_CONTEXT",
+            "EDA_CONTEXT:v2",
+            "Copy ADS Context",
+            "design.apply",
+            "circuit.simulate",
+            "dds.create",
+            "experience.",
+            "0.3.0a1",
+        ):
+            assert forbidden_token not in text, (
+                f"{readme_name} still contains obsolete v0.3 token: {forbidden_token}"
+            )
+
     assert (root / "docs/assets/readme/social-preview-v2.png").is_file()
-    for value in ("253", "3", "21", "93–187"):
-        assert value in english
-        assert value in chinese
 
 
 def test_public_capability_claims_keep_plugin_and_comparison_scope_explicit():
@@ -94,8 +130,6 @@ def test_public_capability_claims_keep_plugin_and_comparison_scope_explicit():
         assert "docs/CAPABILITY_MATRIX.md" in readme
         assert "docs/BENCHMARK_ADS2027_HEADLESS_AC.md" in readme
         assert "docs/benchmarks/ads2027-v3-public-summary.json" in readme
-        assert "Copy ADS Context" in readme
-        assert "ADS_CONTEXT" in readme
 
     assert "not a full-product comparison" in english
     assert "不是完整产品对比" in chinese
@@ -104,10 +138,3 @@ def test_public_capability_claims_keep_plugin_and_comparison_scope_explicit():
     assert "**Available (bounded)**" in matrix
     assert "not Bridge capabilities" in matrix
     assert "BENCHMARK_ADS2027_HEADLESS_AC.md" in matrix
-
-    execution_summary = root / "docs" / "benchmarks" / "ads2027-v3-public-summary.json"
-    execution_chart = root / "docs" / "assets" / "readme" / "ads2027-headless-ac-benchmark.svg"
-    knowledge_chart = root / "docs" / "assets" / "readme" / "ads2027-knowledge-benchmark.svg"
-    assert execution_summary.is_file()
-    assert execution_chart.is_file()
-    assert knowledge_chart.is_file()

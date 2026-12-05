@@ -6,6 +6,7 @@ import contextlib
 import os
 import traceback
 from pathlib import Path
+from typing import Any
 
 try:
     from .context_ui import ContextUi
@@ -15,11 +16,11 @@ except ImportError:
     from server import BridgeServer
 
 
-_SERVER = None
-_UI = None
+_SERVER: BridgeServer | None = None
+_UI: ContextUi | None = None
 
 
-def write_startup_error():
+def write_startup_error() -> None:
     try:
         root = Path(os.environ.get("ADS_AGENT_HOME") or Path.home() / ".ads-agent")
         error_dir = root / "runtime"
@@ -31,14 +32,14 @@ def write_startup_error():
         pass
 
 
-def setup_profile(profile, addon):
+def setup_profile(profile: str, addon: Any) -> None:
     global _SERVER, _UI
     shutdown_profile(addon)
     server = None
     try:
         server = BridgeServer(profile)
         server.start()
-        ui = ContextUi(profile, server.contexts, staging=server.staging)
+        ui = ContextUi(profile, server.contexts)
         ui.setup(addon)
     except Exception:
         if server is not None:
@@ -50,7 +51,7 @@ def setup_profile(profile, addon):
     _UI = ui
 
 
-def shutdown_profile(addon=None):
+def shutdown_profile(addon: Any = None) -> None:
     del addon
     global _SERVER, _UI
     ui, _UI = _UI, None
@@ -64,6 +65,6 @@ def shutdown_profile(addon=None):
         server.stop()
 
 
-def generate_de_menu(addon, win_def):
+def generate_de_menu(addon: Any, win_def: Any) -> None:
     if _UI is not None:
         _UI.generate_de_menu(addon, win_def)

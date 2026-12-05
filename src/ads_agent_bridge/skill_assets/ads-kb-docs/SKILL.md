@@ -1,6 +1,6 @@
 ---
 name: ads-kb-docs
-description: "Retrieve private local Keysight ADS documentation by selecting a configured ADS installation. Use for documentation-only ADS API lookup, Python/AEL/DDS symbol searches, examples, local help source locations, execution-route research, and version-matched documentation questions. Route setup, quickstart, live DE/DDS inspection, ADS_CONTEXT, dialogs, session lifecycle, and runtime validation to ads-agent-bridge. Do not mutate ADS designs or claim that documentation lookup proves a live workflow."
+description: "Retrieve private local Keysight ADS documentation by selecting a configured ADS installation. Use for documentation-only ADS API lookup, Python/AEL/DDS symbol searches, examples, local help source locations, execution-route research, and version-matched documentation questions. Route setup, live DE/DDS inspection, Copy for AI eda://c/<id> context references, live edits, and copy_solve simulations to ads-agent-bridge. Do not mutate ADS designs or claim that documentation lookup proves a live workflow."
 ---
 
 # ADS KB Docs
@@ -11,8 +11,8 @@ version's index separate and never uploads or redistributes Keysight
 documentation. The local `ads-agent docs` commands remain setup and direct
 diagnostic interfaces, not the normal Agent transport.
 
-For setup, a disposable execution proof, live DE/DDS state, an `ADS_CONTEXT`
-handle, dialog handling, or session lifetime, use `$ads-agent-bridge`. A pure
+For setup, a disposable execution proof, live DE/DDS state, a `Copy for AI`
+`eda://c/<id>` reference, or live/copy_solve execution, use `$ads-agent-bridge`. A pure
 documentation request stays in this skill and must not launch ADS.
 
 ## Preflight

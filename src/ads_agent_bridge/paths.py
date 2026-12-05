@@ -77,3 +77,21 @@ def docs_cache(instance_id: str, *, ensure: bool = True) -> Path:
     if ensure:
         path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def contexts_dir(*, ensure: bool = True) -> Path:
+    """Return the persisted ``eda.context-ref/v1`` directory.
+
+    Honors ``ADS_AGENT_DATA_DIR``, then ``ADS_AGENT_HOME``, defaulting to
+    ``~/.ads-agent/contexts`` per the frozen vNext Context Reference contract.
+    """
+    explicit_data = os.environ.get("ADS_AGENT_DATA_DIR", "").strip()
+    if explicit_data:
+        root = Path(explicit_data).expanduser().resolve()
+    else:
+        override = _override_root(ensure=ensure)
+        root = override if override is not None else (Path.home() / ".ads-agent")
+    path = root / "contexts"
+    if ensure:
+        path.mkdir(parents=True, exist_ok=True)
+    return path

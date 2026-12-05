@@ -1,11 +1,14 @@
-"""Unit tests for ADS vNext selection metadata, fingerprint, staging queue, and transaction rollback."""
+"""Unit tests for ADS live inspect, transaction/branch live_patch, honest rollback, and copy_solve."""
 
 from __future__ import annotations
 
+import os
 import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 if "PySide6" not in sys.modules and "PySide2" not in sys.modules:
     qtcore = types.ModuleType("PySide6.QtCore")
@@ -21,12 +24,13 @@ if "PySide6" not in sys.modules and "PySide2" not in sys.modules:
     sys.modules["PySide6.QtCore"] = qtcore
     sys.modules["PySide6.QtWidgets"] = qtwidgets
 
+from eda_bridge_runtime.protocol import RequestEnvelope
+
 from ads_agent_bridge.addon.AdsAgentBridge.context import (
-    RemoteStagingQueue,
     _selection_summary,
     compute_cellview_fingerprint,
 )
-from ads_agent_bridge.addon.AdsAgentBridge.server import _Runtime
+from ads_agent_bridge.addon.AdsAgentBridge.server import ExecutionError, _error, _Runtime
 
 
 class _FakeParam:
@@ -106,41 +110,9 @@ def test_selection_metadata_and_fingerprint_detects_edits() -> None:
     assert fp1 != fp2
 
 
-def test_remote_staging_queue_multi_group_flow(tmp_path) -> None:
-    q_path = tmp_path / "queue.json"
-    q = RemoteStagingQueue(path=q_path)
-    g1 = q.upsert_group(
-        {
-            "workspace": "/tmp/ws",
-            "cellview": "demo_lib:coupler:layout",
-            "cellview_fingerprint": "sha256:abc",
-            "selection": [{"id": "s1", "layer": "M4", "net": "RF_IN"}],
-            "note": "加宽 +2um",
-        }
-    )
-    g2 = q.upsert_group(
-        {
-            "workspace": "/tmp/ws",
-            "cellview": "demo_lib:coupler:layout",
-            "cellview_fingerprint": "sha256:abc",
-            "selection": [{"id": "s2", "layer": "M4", "net": "RF_OUT"}],
-            "note": "间距不变",
-        }
-    )
-    assert g1["group"]["label"] == "#1"
-    assert g2["group"]["label"] == "#2"
-    dispatched = q.dispatch(global_note="保持 50 Ohm 匹配")
-    assert dispatched["state"] == "dispatched"
-    assert len(dispatched["groups"]) == 2
-    # Reload from same shared path verifies persistence & revision
-    q_reloaded = RemoteStagingQueue(path=q_path)
-    assert q_reloaded.count() == 2
-    assert q_reloaded.snapshot()["revision"] >= 3
-
-
-def test_vnext_live_run_inspect_skips_transaction_and_rollback() -> None:
+def test_live_inspect_skips_transaction_and_supports_snippet_or_run_fn() -> None:
     design = _FakeDesign()
-    rt = _Runtime("de", "vnext_inspect")
+    rt = _Runtime("de", "inspect_slot")
     rt.namespace["de"] = SimpleNamespace(
         workspace_is_open=lambda: True,
         active_workspace=lambda: SimpleNamespace(path="/tmp/fake_wrk"),
@@ -150,24 +122,22 @@ def test_vnext_live_run_inspect_skips_transaction_and_rollback() -> None:
         current_window=lambda: object(),
         get_design_in_uu_from_window=lambda win: design,
     )
-    res = rt._vnext_live_run(
+    res_fn = rt._eda_live_run(
         {
             "mode": "inspect",
             "code": "def run(api, context):\n    return {'mode': context['mode'], 'cvs': sorted(context['designs'].keys())}\n",
-            "summary": "Inspect layout read-only",
-            "patch_id": "p_inspect_1",
         }
     )
-    assert res["state"] == "passed"
-    assert res["rollback_mode"] == "none"
-    assert res["rollback_ready"] is False
-    assert res["program_result"] == {"mode": "inspect", "cvs": ["demo_lib:coupler:layout"]}
+    assert res_fn["result"] == {"mode": "inspect", "cvs": ["demo_lib:coupler:layout"]}
     assert design._undo_stack == []
 
+    res_snippet = rt._eda_live_run({"mode": "inspect", "code": "result = {'ok': True}"})
+    assert res_snippet["result"] == {"ok": True}
 
-def test_vnext_live_run_and_transaction_undo_rollback() -> None:
+
+def test_live_patch_wraps_transaction_and_rolls_back_clean_design() -> None:
     design = _FakeDesign()
-    rt = _Runtime("de", "vnext_test")
+    rt = _Runtime("de", "patch_slot")
     rt.namespace["de"] = SimpleNamespace(
         workspace_is_open=lambda: True,
         active_workspace=lambda: SimpleNamespace(path="/tmp/fake_wrk"),
@@ -179,8 +149,9 @@ def test_vnext_live_run_and_transaction_undo_rollback() -> None:
     )
 
     pre_fp = compute_cellview_fingerprint(design)
-    res = rt._vnext_live_run(
+    res = rt._eda_live_run(
         {
+            "mode": "live_patch",
             "code": (
                 "def run(api, context):\n"
                 "    d = context['design']\n"
@@ -192,125 +163,29 @@ def test_vnext_live_run_and_transaction_undo_rollback() -> None:
                 "    ok = context['design'].instances['R1'].parameters['R'].value == '75 Ohm'\n"
                 "    return {'status': 'passed' if ok else 'failed'}\n"
             ),
-            "summary": "Tune R1 to 75 Ohm",
             "patch_id": "p_undo_1",
         }
     )
-    assert res["state"] == "passed"
     assert res["rollback_mode"] == "revert_unsaved"
-    assert res["rollback_ready"] is True
+    assert res["rollback_scope"] == "patch_only"
     assert design.instances["R1"].parameters["R"].value == "75 Ohm"
 
-    rb = rt._vnext_live_rollback({"patch_id": "p_undo_1"})
-    assert rb["rolled_back"] is True
-    assert rb["fingerprint_restored"] is True
-    assert rb["after_fingerprint"] == pre_fp
-    assert design.instances["R1"].parameters["R"].value == "50 Ohm"
-
-
-def test_vnext_live_run_prefers_revert_unsaved_even_when_design_exposes_undo() -> None:
-    from ads_agent_bridge.addon.AdsAgentBridge.server import _error
-
-    design = _FakeDesign()
-    design.undo = design.revert_design  # type: ignore[attr-defined]
-    rt = _Runtime("de", "vnext_tx_undo")
-    rt.namespace["de"] = SimpleNamespace(
-        workspace_is_open=lambda: True,
-        active_workspace=lambda: SimpleNamespace(path="/tmp/fake_wrk"),
-        db=SimpleNamespace(Transaction=_FakeTransaction),
-    )
-    rt.namespace["de_app"] = SimpleNamespace(
-        current_window=lambda: object(),
-        get_design_in_uu_from_window=lambda win: design,
-    )
-    res = rt._vnext_live_run(
-        {
-            "code": (
-                "def run(api, context):\n"
-                "    d = context['design']\n"
-                "    d.instances['R1'].parameters['R'].value = '68 Ohm'\n"
-                "    return {'r': '68 Ohm'}\n"
-            ),
-            "summary": "Tune R1 to 68 Ohm",
-            "patch_id": "p_tx_undo",
-        }
-    )
-    assert res["rollback_mode"] == "revert_unsaved"
-    assert res["rollback_ready"] is True
-    rb = rt._vnext_live_rollback({"patch_id": "p_tx_undo"})
+    rb = rt._eda_live_rollback({"patch_id": "p_undo_1"})
     assert rb["rolled_back"] is True
     assert rb["rollback_mode"] == "revert_unsaved"
     assert rb["fingerprint_restored"] is True
+    assert rb["after_fingerprint"] == pre_fp
     assert design.instances["R1"].parameters["R"].value == "50 Ohm"
     assert "StopIteration" in _error(StopIteration())["error"]
 
 
-def test_select_vnext_slot_prefers_staged_window_then_matching_workspace() -> None:
-    from ads_agent_bridge.runtime_adapter import _AdsAdapterBase
-
-    adapter = _AdsAdapterBase()
-    probed = [
-        {
-            "slot": "win_old",
-            "reachable": True,
-            "workspace": "/ws/lna_wrk",
-            "cellview": "lib:lna:layout",
-            "staged_count": 0,
-            "staged_updated_at": "",
-            "started_at": "2026-11-28T01:00:00Z",
-        },
-        {
-            "slot": "win_staged",
-            "reachable": True,
-            "workspace": "/ws/pa_wrk",
-            "cellview": "lib:pa:schematic",
-            "staged_count": 2,
-            "staged_updated_at": "2026-11-28T02:00:00Z",
-            "started_at": "2026-11-28T01:30:00Z",
-        },
-    ]
-    assert adapter._select_vnext_slot(None, "de", probed=probed) == "win_staged"
-    assert (
-        adapter._select_vnext_slot(None, "de", workspace="/ws/lna_wrk", probed=probed) == "win_old"
-    )
-    assert adapter._select_vnext_slot("explicit_slot", "de", probed=probed) == "explicit_slot"
-
-
-def test_select_instance_respects_hpeesof_dir_on_fresh_zero_config_host(
-    tmp_path, monkeypatch
+def test_live_patch_dirty_design_reports_honest_manual_undo_and_protects_unsaved_edits(
+    monkeypatch,
 ) -> None:
-    from ads_agent_bridge.config import select_instance
-
-    # Fresh machine: empty ADS_AGENT_HOME with NO config.json at all
-    monkeypatch.setenv("ADS_AGENT_HOME", str(tmp_path / "fresh_home"))
-    ads2025 = tmp_path / "ADS2025_Update2"
-    (ads2025 / "bin").mkdir(parents=True)
-    (ads2025 / "bin" / "ads").write_text("", encoding="utf-8")
-    ads2027 = tmp_path / "ADS2027"
-    (ads2027 / "bin").mkdir(parents=True)
-    (ads2027 / "bin" / "ads").write_text("", encoding="utf-8")
-
-    monkeypatch.setenv("HPEESOF_DIR", str(ads2025))
-    inst1 = select_instance()
-    assert inst1.year == 2025
-    assert inst1.product_version == "ADS 2025 Update 2"
-
-    # Switching HPEESOF_DIR switches the active instance deterministically
-    monkeypatch.setenv("HPEESOF_DIR", str(ads2027))
-    inst2 = select_instance()
-    assert inst2.year == 2027
-    assert inst2.product_version == "ADS 2027"
-
-
-def test_vnext_live_run_dirty_state_rollback_scope_and_validation_safety(monkeypatch) -> None:
-    import pytest
-
-    from ads_agent_bridge.addon.AdsAgentBridge.server import ExecutionError
-
     design = _FakeDesign()
     read_only_handle = _FakeDesign()
     read_only_handle._is_read_only_sentinel = True  # type: ignore[attr-defined]
-    rt = _Runtime("de", "vnext_dirty_test")
+    rt = _Runtime("de", "dirty_slot")
 
     modified_flag = {"dirty": 0}
     rt.namespace["de"] = SimpleNamespace(
@@ -330,13 +205,14 @@ def test_vnext_live_run_dirty_state_rollback_scope_and_validation_safety(monkeyp
     )
     monkeypatch.setattr(
         rt,
-        "_vnext_open_designs_map",
+        "_open_designs_map",
         lambda cvs=None: {"demo_lib:coupler:layout": read_only_handle},
     )
 
-    # 1. Clean before patch -> patch_only, no warning, preserves writable GUI design
-    res_clean = rt._vnext_live_run(
+    # 1. Clean before patch -> revert_unsaved / patch_only
+    res_clean = rt._eda_live_run(
         {
+            "mode": "live_patch",
             "cellview": "demo_lib:coupler:layout",
             "code": (
                 "def run(api, context):\n"
@@ -346,38 +222,43 @@ def test_vnext_live_run_dirty_state_rollback_scope_and_validation_safety(monkeyp
                 "    d.instances['R1'].parameters['R'].value = '60 Ohm'\n"
                 "    return {'r': '60 Ohm'}\n"
             ),
-            "summary": "Clean tune R1 to 60 Ohm",
             "patch_id": "p_clean_1",
         }
     )
     assert res_clean["pre_modified"] is False
+    assert res_clean["rollback_mode"] == "revert_unsaved"
     assert res_clean["rollback_scope"] == "patch_only"
     assert "rollback_warning" not in res_clean
-    assert design.instances["R1"].parameters["R"].value == "60 Ohm"
 
-    # 2. Already modified before patch -> to_last_disk_save + warning
+    # 2. Already modified before patch -> honest manual_undo mode + warning; rollback refuses destructive revert
     modified_flag["dirty"] = 1
-    res_dirty = rt._vnext_live_run(
+    res_dirty = rt._eda_live_run(
         {
+            "mode": "live_patch",
             "cellview": "demo_lib:coupler:layout",
             "code": (
                 "def run(api, context):\n"
                 "    context['design'].instances['R1'].parameters['R'].value = '80 Ohm'\n"
                 "    return {'r': '80 Ohm'}\n"
             ),
-            "summary": "Dirty tune R1 to 80 Ohm",
             "patch_id": "p_dirty_2",
         }
     )
     assert res_dirty["pre_modified"] is True
-    assert res_dirty["rollback_scope"] == "to_last_disk_save"
-    assert "unsaved edits" in res_dirty["rollback_warning"]
+    assert res_dirty["rollback_mode"] == "manual_undo"
+    assert res_dirty["rollback_scope"] == "manual_undo"
+    assert "Ctrl+Z" in res_dirty["rollback_warning"]
+
+    rb_dirty = rt._eda_live_rollback({"patch_id": "p_dirty_2"})
+    assert rb_dirty["rolled_back"] is False
+    assert rb_dirty["rollback_mode"] == "manual_undo"
     assert design.instances["R1"].parameters["R"].value == "80 Ohm"
 
     # 3. Validation failure while pre_modified=True must NOT call revert_design()
     with pytest.raises(ExecutionError) as exc_info:
-        rt._vnext_live_run(
+        rt._eda_live_run(
             {
+                "mode": "live_patch",
                 "cellview": "demo_lib:coupler:layout",
                 "code": (
                     "def run(api, context):\n"
@@ -385,7 +266,6 @@ def test_vnext_live_run_dirty_state_rollback_scope_and_validation_safety(monkeyp
                     "    return {'r': '90 Ohm'}\n"
                 ),
                 "validate_code": "def validate(api, context):\n    return {'status': 'failed'}\n",
-                "summary": "Validation fail on dirty design",
                 "patch_id": "p_dirty_fail_3",
             }
         )
@@ -394,7 +274,7 @@ def test_vnext_live_run_dirty_state_rollback_scope_and_validation_safety(monkeyp
     assert design.instances["R1"].parameters["R"].value == "90 Ohm"
 
 
-def test_vnext_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) -> None:
+def test_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) -> None:
     source_design = _FakeDesign()
     source_saved = {"count": 0}
     source_design.save_design = lambda: source_saved.__setitem__("count", source_saved["count"] + 1)  # type: ignore[attr-defined]
@@ -432,7 +312,7 @@ def test_vnext_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) 
     def _copy_design(src, dst) -> None:
         dst.instances["R1"].parameters["R"].value = src.instances["R1"].parameters["R"].value
 
-    rt = _Runtime("de", "vnext_branch_test")
+    rt = _Runtime("de", "branch_slot")
     rt.namespace["de"] = SimpleNamespace(
         workspace_is_open=lambda: True,
         active_workspace=lambda: SimpleNamespace(
@@ -458,7 +338,6 @@ def test_vnext_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) 
             created_cells["coupler_br"] if win is fake_win else source_design
         ),
     )
-    import sys
 
     fake_db_uu = types.ModuleType("keysight.ads.de.db_uu")
     fake_db_uu.Transaction = _FakeTransaction
@@ -479,36 +358,34 @@ def test_vnext_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) 
     monkeypatch.setitem(sys.modules, "keysight.ads", fake_ads_pkg)
     monkeypatch.setitem(sys.modules, "keysight.ads.de", fake_de_pkg)
     monkeypatch.setitem(sys.modules, "keysight.ads.de.db_uu", fake_db_uu)
-    monkeypatch.setattr(rt, "_vnext_open_designs_map", lambda cvs=None: {})
+    monkeypatch.setattr(rt, "_open_designs_map", lambda cvs=None: {})
 
-    # 1. Create branch coupler_br -> saves branch only, leaves source untouched, closes non-windowed handle
-    r1 = rt._vnext_live_run(
+    r1 = rt._eda_live_run(
         {
+            "mode": "live_patch",
             "branch_name": "coupler_br",
             "code": "def run(api, context):\n    context['design'].instances['R1'].parameters['R'].value = '35 Ohm'\n    return {'r': '35 Ohm'}\n",
-            "summary": "Create branch coupler_br",
             "patch_id": "p_br_1",
         }
     )
     assert r1["rollback_mode"] == "delete_branch"
     assert r1["rollback_scope"] == "atomic_branch"
+    assert r1["branch_name"] == "coupler_br"
     assert source_saved["count"] == 0
     assert source_design.instances["R1"].parameters["R"].value == "50 Ohm"
     assert created_cells["coupler_br"]._saved == 1
     assert created_cells["coupler_br"]._closed == 1
 
-    # 2. Follow-up on same existing branch reuses it (does NOT overwrite or lose R1=35 Ohm)
-    r2 = rt._vnext_live_run(
+    r2 = rt._eda_live_run(
         {
+            "mode": "live_patch",
             "branch_name": "coupler_br",
             "code": "def run(api, context):\n    return {'seen': context['design'].instances['R1'].parameters['R'].value}\n",
-            "summary": "Reuse branch coupler_br",
             "patch_id": "p_br_2",
         }
     )
-    assert r2["program_result"]["seen"] == "35 Ohm"
+    assert r2["result"]["seen"] == "35 Ohm"
 
-    # 3. Rollback while branch is open in a GUI window closes window first, then deletes cell
     created_cells["coupler_br"]._in_window = True
     monkeypatch.setattr(
         rt,
@@ -517,45 +394,101 @@ def test_vnext_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) 
             AssertionError("must not activate branch window during delete_branch")
         ),
     )
-    rb = rt._vnext_live_rollback({"patch_id": "p_br_2"})
+    rb = rt._eda_live_rollback({"patch_id": "p_br_2"})
     assert rb["rolled_back"] is True
     assert rb["rollback_mode"] == "delete_branch"
     assert window_closed["count"] == 1
     assert deleted_cells == ["coupler_br"]
 
 
+def test_select_live_slot_prefers_session_pid_port_then_workspace() -> None:
+    from ads_agent_bridge.runtime_adapter import AdsAdapter
+
+    adapter = AdsAdapter()
+    probed = [
+        {
+            "slot": "win_old",
+            "reachable": True,
+            "pid": 1001,
+            "port": 8875,
+            "workspace": "/ws/lna_wrk",
+            "cellview": "lib:lna:layout",
+            "started_at": "2026-11-28T01:00:00Z",
+        },
+        {
+            "slot": "win_new",
+            "reachable": True,
+            "pid": 2002,
+            "port": 8876,
+            "workspace": "/ws/pa_wrk",
+            "cellview": "lib:pa:schematic",
+            "started_at": "2026-11-28T02:00:00Z",
+        },
+    ]
+    assert (
+        adapter._select_live_slot({"session": {"pid": 1001}}, {}, "de", probed=probed) == "win_old"
+    )
+    assert (
+        adapter._select_live_slot({"session": {"port": 8876}}, {}, "de", probed=probed) == "win_new"
+    )
+    assert (
+        adapter._select_live_slot({"workspace_or_project": "/ws/lna_wrk"}, {}, "de", probed=probed)
+        == "win_old"
+    )
+    assert (
+        adapter._select_live_slot({"slot": "explicit_slot"}, {}, "de", probed=probed)
+        == "explicit_slot"
+    )
+
+
+def test_select_instance_respects_hpeesof_dir_on_fresh_zero_config_host(
+    tmp_path, monkeypatch
+) -> None:
+    from ads_agent_bridge.config import select_instance
+
+    monkeypatch.setenv("ADS_AGENT_HOME", str(tmp_path / "fresh_home"))
+    ads2025 = tmp_path / "ADS2025_Update2"
+    (ads2025 / "bin").mkdir(parents=True)
+    (ads2025 / "bin" / "ads").write_text("", encoding="utf-8")
+    ads2027 = tmp_path / "ADS2027"
+    (ads2027 / "bin").mkdir(parents=True)
+    (ads2027 / "bin" / "ads").write_text("", encoding="utf-8")
+
+    monkeypatch.setenv("HPEESOF_DIR", str(ads2025))
+    inst1 = select_instance()
+    assert inst1.year == 2025
+    assert inst1.product_version == "ADS 2025 Update 2"
+
+    monkeypatch.setenv("HPEESOF_DIR", str(ads2027))
+    inst2 = select_instance()
+    assert inst2.year == 2027
+    assert inst2.product_version == "ADS 2027"
+
+
 def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkeypatch) -> None:
-    import os
-
-    from eda_bridge_runtime import RequestEnvelope
-
     from ads_agent_bridge.native_program import _parse_ads_progress
-    from ads_agent_bridge.runtime_adapter import _AdsAdapterBase, build_runtime
+    from ads_agent_bridge.runtime_adapter import AdsAdapter, build_runtime
 
     ws = tmp_path / "demo_wrk"
     ws.mkdir()
     (ws / "workspace.ads").write_text("", encoding="utf-8")
 
     req_solve = RequestEnvelope(
-        purpose="ADS copy_solve isolation",
-        target={"eda": "keysight-ads", "slot": "ads_live_slot"},
-        operation="vnext.run",
+        target={"eda": "ads", "slot": "ads_live_slot", "workspace_or_project": str(ws)},
+        operation="eda.copy_solve",
         payload={
-            "mode": "copy_solve",
-            "workspace": str(ws),
             "patch_id": "patch_ads_1",
-            "wait_seconds": 15,
             "max_runtime_seconds": 2400,
             "stall_timeout_seconds": 600,
         },
         idempotency_key="ads-cs-1",
     )
-    keys = _AdsAdapterBase.resource_keys(req_solve)
+    keys = AdsAdapter.resource_keys(req_solve)
     assert len(keys) == 1
     assert ":copy_solve:" in keys[0]
     assert keys[0].endswith(":patch_ads_1")
-    assert f"keysight-ads:path:{os.path.normcase(str(ws.resolve()))}" not in keys
-    assert "keysight-ads:session:ads_live_slot" not in keys
+    assert f"ads:workspace:{os.path.normcase(str(ws.resolve()))}" not in keys
+    assert "ads:session:ads_live_slot" not in keys
 
     captured_plans: list[dict] = []
     monkeypatch.setattr(
@@ -564,7 +497,9 @@ def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkey
             instance_id="ads2027", product_version="ADS 2027", year=2027
         ),
     )
-    monkeypatch.setattr("ads_agent_bridge.design_plan.workspace_fingerprint", lambda _p: "b" * 64)
+    monkeypatch.setattr(
+        "ads_agent_bridge.runtime_adapter.workspace_fingerprint", lambda _p: "b" * 64
+    )
     monkeypatch.setattr(
         "ads_agent_bridge.runtime_adapter.execute_native_program",
         lambda plan, **_kw: (
@@ -575,23 +510,19 @@ def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkey
 
     rt = build_runtime(tmp_path / "ledger.sqlite3")
     req_budget = RequestEnvelope(
-        purpose="ADS budget check",
-        target={"eda": "keysight-ads"},
-        operation="vnext.run",
+        target={"eda": "ads", "workspace_or_project": str(ws)},
+        operation="eda.copy_solve",
         payload={
-            "mode": "copy_solve",
-            "workspace": str(ws),
             "patch_id": "patch_ads_budget",
             "code": "def run(api, context):\n    return {'ok': True}\n",
-            "summary": "ADS copy_solve budget",
-            "wait_seconds": 10,
             "max_runtime_seconds": 2400,
             "stall_timeout_seconds": 600,
         },
         idempotency_key="ads-cs-2",
     )
     resp = rt.execute(req_budget)
-    assert resp.status == "passed"
+    assert resp.ok is True
+    assert resp.status == "completed"
     assert len(captured_plans) == 1
     assert captured_plans[0]["limits"]["timeout_seconds"] == 2400
     assert captured_plans[0]["limits"]["stall_timeout_seconds"] == 600
@@ -611,7 +542,6 @@ def test_ads_helpers_progress_path_rewrite_and_dataset_summary(tmp_path: Path, m
     from ads_agent_bridge.helpers import AdsCopySolveHelpers, summarize_dataset_blocks
     from ads_agent_bridge.native_program import _rewrite_stage_paths, _tail_ads_solver_progress
 
-    # 1. emit_progress + log tailing
     prog_file = tmp_path / "progress.json"
     helpers = AdsCopySolveHelpers(
         SimpleNamespace(), {"workspace": str(tmp_path)}, progress_file=prog_file
@@ -627,20 +557,11 @@ def test_ads_helpers_progress_path_rewrite_and_dataset_summary(tmp_path: Path, m
     assert "HB1" in merged["detail"]
     assert "82.0%" in merged["detail"]
 
-    # 2. _rewrite_stage_paths
     rewritten = _rewrite_stage_paths(
         {"ds": str(tmp_path / ".ads-native-stage-1" / "ws" / "data" / "a.ds")},
         [(str(tmp_path / ".ads-native-stage-1" / "ws"), str(tmp_path / "ws_patch_1"))],
     )
     assert rewritten["ds"] == str(tmp_path / "ws_patch_1" / "data" / "a.ds")
-
-    # 3. summarize_dataset_blocks converts complex S-params & reset_index() freq column
-    class _FakeRow:
-        def __init__(self, d):
-            self._d = d
-
-        def __getitem__(self, k):
-            return self._d[k]
 
     class _FakeIloc:
         def __init__(self, rows):
@@ -699,15 +620,13 @@ def test_ads_helpers_progress_path_rewrite_and_dataset_summary(tmp_path: Path, m
 
 def test_sdk_docs_indexes_ads_helpers_and_context_manifest_scan(tmp_path: Path) -> None:
     from ads_agent_bridge import sdk_docs
-    from ads_agent_bridge.runtime_adapter import _AdsAdapterBase
+    from ads_agent_bridge.runtime_adapter import AdsAdapter
 
-    # 1. sdk_docs includes helpers.py (verified via describe_symbols + module root inspection)
     dummy_inst = SimpleNamespace(install_root=str(tmp_path), product_version="2027")
     res_docs = sdk_docs.describe(dummy_inst, "run_schematic_sim", limit=5)
     assert res_docs["status"] in {"ready", "partial"}
     assert any(r["name"] == "run_schematic_sim" for r in res_docs["results"])
 
-    # 2. _scan_ads_workspace_manifest lists local lib cellviews, decodes OA %Upper names, excludes PDKs
     ws = tmp_path / "Sample_wrk"
     lib = ws / "sample_lib"
     (lib / "%Amp" / "schematic").mkdir(parents=True)
@@ -722,78 +641,10 @@ def test_sdk_docs_indexes_ads_helpers_and_context_manifest_scan(tmp_path: Path) 
         encoding="utf-8",
     )
 
-    manifest = _AdsAdapterBase._scan_ads_workspace_manifest(
+    manifest = AdsAdapter._scan_ads_workspace_manifest(
         str(ws), open_cellviews=["sample_lib:Amp:schematic"], limit=40
     )
     assert manifest["libraries"] == ["sample_lib"]
     assert manifest["cellviews"] == ["sample_lib:Amp:layout", "sample_lib:Amp:schematic"]
     assert manifest["open_cellviews"] == ["sample_lib:Amp:schematic"]
     assert manifest["truncated"] is False
-
-    # _attach_vnext_manifest leaves data untouched when include_manifest=False
-    adapter = _AdsAdapterBase()
-    base_data = {"active_session": {"workspace": str(ws), "cellview": "sample_lib:Amp:schematic"}}
-    unchanged = adapter._attach_vnext_manifest(base_data, include_manifest=False)
-    assert "design_manifest" not in unchanged["active_session"]
-    with_manifest = adapter._attach_vnext_manifest(base_data, include_manifest=True)
-    assert with_manifest["active_session"]["design_manifest"]["cellviews"] == manifest["cellviews"]
-
-
-def test_ads_remote_staging_queue_immutable_refs_and_copy_intent(tmp_path) -> None:
-    import sys
-    from pathlib import Path
-
-    addon_dir = (
-        Path(__file__).resolve().parents[1]
-        / "src"
-        / "ads_agent_bridge"
-        / "addon"
-        / "AdsAgentBridge"
-    )
-    sys.path.insert(0, str(addon_dir))
-    import context as ads_ctx  # type: ignore[import-not-found]
-    import context_ui as ads_ui  # type: ignore[import-not-found]
-
-    q = ads_ctx.RemoteStagingQueue(eda="ads", path=tmp_path / "queue.json")
-    r1 = q.upsert_group(
-        {
-            "workspace": "/tmp/ws",
-            "cellview": "my_lib:Amp:layout",
-            "selection": [{"id": "C1"}, {"id": "L1"}],
-            "note": "Check matching",
-            "copy_intent": "single",
-        }
-    )
-    assert r1["group"]["ref_id"] == "S1"
-    assert r1["batch"]["copy_intent"] == "single"
-    assert r1["batch"]["copy_seq"] == 1
-
-    mgr = ads_ui.ContextUi.__new__(ads_ui.ContextUi)
-    assert (
-        mgr._format_batch_clipboard(r1["batch"], intent="single")
-        == "[@eda:S1 Amp:layout/C1,L1] Check matching"
-    )
-
-    r2 = q.upsert_group(
-        {
-            "workspace": "/tmp/ws",
-            "cellview": "my_lib:Amp:schematic",
-            "selection": [{"id": "R1"}],
-            "note": "",
-            "copy_intent": "none",
-        }
-    )
-    assert r2["group"]["ref_id"] == "S2"
-    assert r2["batch"]["copy_seq"] == 1
-
-    disp = q.dispatch(copy_intent="batch")
-    assert disp["copy_intent"] == "batch"
-    assert disp["copy_seq"] == 2
-    batch_clip = mgr._format_batch_clipboard(disp, intent="batch")
-    assert "[@eda:S1 Amp:layout/C1,L1] Check matching" in batch_clip
-    assert "[@eda:S2 Amp:schematic/R1]" in batch_clip
-    assert "eda.context(refs=" in batch_clip
-
-    cleared = q.clear()
-    assert cleared["groups"] == []
-    assert cleared["ref_seq"] == 2

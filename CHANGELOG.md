@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0a1 - 2026-12-05
+
+- Adopt EDA Bridge Protocol v2 (`eda-runtime.handshake/v2`, `eda-runtime.request/v2`, `eda-runtime.response/v2`) with flat response `data` and the 13 canonical bridge operations (`bridge.info`, `context.list`, `context.get`, `docs.status`, `docs.query`, `docs.get`, `docs.symbol`, `eda.inspect`, `eda.live_patch`, `eda.copy_solve`, `eda.rollback`, `job.status`, `job.cancel`).
+- Replace popovers, staging queues, and legacy `EDA_CONTEXT`/`ADS_CONTEXT` handles with a single **`Copy for AI`** action in DE and DDS that atomically persists `eda.context-ref/v1` JSON under `<ads_data_dir>/contexts/<id>.json` (lazy 200-entry ring retention) and copies `[ADS · <Design> · <Selection>](eda://c/<id>)` to the clipboard.
+- Preserve `db_uu.Transaction` single-`Ctrl+Z` wrapping for `eda.live_patch` with honest rollback modes (`revert_unsaved`, `delete_branch`, and `manual_undo` when prior unsaved edits exist).
+- Port Momentum `adsMomWrapper` and `inspect_citi` helpers into `ads_agent_bridge.helpers` for first-class Momentum EM execution inside `eda.copy_solve`.
+- Prune stale `.py` files from the installed addon and `execution_kernel` directories during `addon install` upgrades.
+- Delete legacy popover UIs, staging queue, and superseded structured workflow/experience modules.
+- Require `eda-bridge-runtime>=0.5.0a1,<0.6`; upgrade Runtime and Bridge packages together.
+
 ## 0.3.0a1 - 2026-12-04
 
 - Add vNext `inspect`, `live_patch`, and `copy_solve` execution paths supporting transaction/branch rollback, isolated schematic/Momentum simulation, and LIFO patch superseding.

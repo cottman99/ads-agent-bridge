@@ -1,66 +1,46 @@
 ---
 name: ads-agent-bridge
-description: Operate an exact Keysight ADS DE or DDS session through official Python using EDA Runtime; use for live control, isolated workspaces, simulation, setup and diagnosis.
+description: Operate an exact Keysight ADS DE or DDS session through official Python using EDA Bridge Runtime (Protocol v2); use for Copy for AI context resolution, live inspection, single-Ctrl+Z live edits, isolated copy_solve circuit/Momentum simulations, setup and diagnosis.
 ---
 
 # ADS Agent Bridge
 
-## vNext MCP Short-Circuit
+Use the unified EDA Runtime MCP surface (`eda.context`, `eda.docs`, `eda.inspect`, `eda.run`, `eda.job`) and MCP resources (`eda://c/<id>`) as the primary Agent execution path. The `ads-agent` CLI supplies setup, installation discovery, add-on installation, and read-only diagnostics (`doctor`, `setup`, `addon`, `docs`, `skill`, `runtime`, `profiles`, `instances`).
 
-If your active toolset already exposes `eda_context`, `eda_docs`, `eda_inspect`,
-`eda_run`, and `eda_job`, use those vNext MCP tools directly and **stop reading
-the legacy `eda.submit` CLI guide below** (do not shell out to CLI workers).
-In `copy_solve`, use `context["helpers"].run_schematic_sim(cellview)` to generate
-netlists, run `hpeesofsim`, and save `sim_summary.json` + `.csv` under the job's
-promoted `artifact_root` (`summary.json` / `sim_summary.json`) for fast readback.
+Use `$ads-kb-docs` for documentation-only questions without launching or touching ADS.
 
-Use Runtime as the Agent execution path. The CLI supplies setup, administration
-and direct diagnostics. Every operation carries a concise purpose.
-Use `$ads-kb-docs` for documentation-only questions without launching ADS.
+Preserve the exact ADS installation/version, workspace, and slot + profile. DE and DDS are distinct runtimes; launching a DE workspace neither launches nor proves a DDS runtime.
 
-Preserve the exact ADS installation/version, workspace, and slot + profile. DE and DDS
-are distinct runtimes. Launching a DE workspace neither launches nor proves a DDS runtime.
-The word `dataset` alone never selects DDS.
-Use `ads.python.de` for design and simulation API work and `ads.python.dds` for Data Display.
-Both support `live` and `background` where the selected installation exposes the SDK.
+## Single-Action `Copy for AI` Context Workflow
 
-`native.execute` accepts `eda.native-program/v1`. `mode` and `effect` are independent.
-Always use `eda.submit` with a stable idempotency key, including observe programs.
-There is no module allowlist or global unsafe toggle. Use official Python directly;
-documented AEL calls can be made through `api.ael` in the same program.
+In Keysight ADS DE (schematic, layout, symbol, or workspace tree) and DDS, right-click or open the menu and click **`Copy for AI`**. The add-on atomically persists an `eda.context-ref/v1` record under `<ads_data_dir>/contexts/<id>.json` and places a compact Markdown link on the clipboard:
 
-| Mode | Target and verification |
+- Local DE: `[ADS · LNA_Stage1 · R1,C2](eda://c/7f3a9c)` (or `[ADS · LNA_Stage1](eda://c/7f3a9c)` with no selection)
+- Local DDS: `[DDS · report.dds#Page1](eda://c/7f3a9c)`
+- Remote SSH: `[ADS@host · LNA_Stage1 · R1,C2](eda://c/7f3a9c)`
+
+Whenever the user pastes an `eda://c/<id>` link (or asks about their current selection), call `eda.context(action="resolve", refs=["eda://c/<id>"])` (or read the `eda://c/<id>` MCP resource) **first** to inspect the exact workspace, cellview, editor, selection items, bounding box, session pid/port, and `cellview_fingerprint` before acting. Never guess design names or active windows.
+
+## Execution Lanes
+
+| Tool / Mode | Target and Safety Contract |
 | --- | --- |
-| live | Exact captured DE/DDS Context; run on the application thread; validate in that session |
-| background | Exact installation and source workspace; copy, execute and validate in fresh owned processes; promote to a distinct output |
+| `eda.inspect` | Read-only official ADS Python (`def run(api, context): ...` or snippet setting `result`) on the live GUI session; zero transactions, zero undo entries. |
+| `eda.run(mode="live_patch")` | Live DE edits wrapped in a single `db_uu.Transaction` (single `Ctrl+Z` undo). Supports optional `branch_name` to copy into a branch cell without modifying the source cell. |
+| `eda.run(mode="copy_solve")` | Detached isolated workspace copy + fresh ADS Python worker. Supports circuit simulation (`context["helpers"].run_schematic_sim(cellview)`) and Momentum EM (`context["helpers"].run_momentum(work_dir, project)` / `context["helpers"].inspect_citi(path)`). |
+| `eda.job` | Poll (`status`), wait (`wait`), cancel (`cancel`), or roll back (`rollback`) a patch or detached job. |
 
-The program defines `run(api, context)` and returns a JSON object. `api` exposes
-`de`, `db` for DE, `dds` for DDS, and `ael`. Normal imports can reach other installed
-official modules. `context` supplies workspace and declared selectors.
-Mutations declare validation with `validate(api, context)` returning `status: passed`.
-Live writes name the captured workspace and use transaction strategy `none`.
-Background writes use `adapter_staging`, complete source fingerprints,
-`fresh_reopen: true` and `promotion: on_validation`. Outputs must not already exist.
+## Honest Rollback Modes (`eda.live_patch` & `eda.rollback`)
 
-For a new workspace use `workspace.create`, then the returned `continuation_ref`
-for background execution. GUI work uses the captured live Context. When a contract
-is unknown, query capabilities for that operation only; the wrapper list does not
-limit the official API. Matching experience is optional advice, and selected compiled
-workflows use the same Runtime admission and evidence path.
+- **`revert_unsaved`**: Used when the target design had no prior unsaved modifications (`pre_modified=False`). `eda.rollback` reloads from disk and verifies the pre-patch `cellview_fingerprint` is restored.
+- **`delete_branch`**: Used when `branch_name` was requested. `eda.rollback` closes any open branch windows and deletes the branch cell atomically.
+- **`manual_undo`**: Reported honestly whenever the design already had prior unsaved edits (`pre_modified=True`). Programmatic `revert_design()` is never called so prior user edits are protected; press `Ctrl+Z` once in ADS to undo the single `db_uu.Transaction`.
 
-Use `docs.query` and `docs.get` through `eda.read` for exact official symbols and
-signatures. Docs prepare automatically; incomplete enrichment does not disable
-execution. Domains are `ads`, `ael`, `python`, `dds`; omit filters for broad searches.
-Only use source references actually returned by retrieval. `docs.symbol` reads
-installed `.py`/`.pyi` signatures and docstrings without importing modules or
-evaluating getters. Dynamic inspection uses a submitted native observation.
+## Documentation & SDK Symbols
 
-For setup, launch, dialogs and ownership see
+Use `eda.docs` (`status`, `query`, `get`, `symbol`) for version-locked official Keysight ADS documentation and static SDK signatures (including `ads_agent_bridge.helpers`). Never guess constructors or argument orders from memory.
+
+For setup, installation discovery, and add-on upgrade hygiene see
 [administration-and-live-sessions.md](references/administration-and-live-sessions.md).
-For a complete background plan see
+For isolated `copy_solve` circuit and Momentum workflows see
 [background-native-workflows.md](references/background-native-workflows.md).
-
-After timeout or disconnect, inspect the job/receipt instead of repeating a write.
-An uncertain target needs fresh native observation before reconciliation. A live
-validation failure does not promise rollback. Close only this task's owned session.
-Keep proprietary manuals and project data outside public repositories.

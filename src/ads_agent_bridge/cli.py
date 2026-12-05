@@ -1,17 +1,14 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .addon_installer import addon_status, install_addon, uninstall_addon
-from .bridge_client import list_sessions, request
-from .compatibility import explain
+from .bridge_client import list_sessions
 from .config import (
     configured_instances,
     load_config,
@@ -29,14 +26,7 @@ from .docs_kb import (
     status,
 )
 from .doctor import diagnose
-from .examples import list_examples, run_example, show_example
-from .host_ui import action as host_ui_action
-from .host_ui import snapshot as host_ui_snapshot
-from .onboarding import quickstart, setup
-from .session_manager import disconnect as disconnect_session
-from .session_manager import launch as launch_session
-from .session_manager import shutdown as shutdown_session
-from .session_manager import status as session_status
+from .onboarding import setup
 from .skill_installer import install_skills, skill_status, uninstall_skills
 
 
@@ -48,30 +38,6 @@ def _emit(payload: Any, pretty: bool) -> None:
         buffer.flush()
     else:
         print(serialized, end="")
-
-
-def _dialog_image_path(value: Path | None) -> Path | None:
-    if value is None:
-        return None
-    path = value.expanduser().resolve()
-    if path.exists():
-        raise FileExistsError(f"Refusing to overwrite dialog image: {path}")
-    if not path.parent.is_dir():
-        raise FileNotFoundError(f"Dialog image parent directory not found: {path.parent}")
-    return path
-
-
-def _store_dialog_image(response: dict[str, Any], path: Path) -> None:
-    result = response.get("result") if response.get("ok") else None
-    if not isinstance(result, dict):
-        raise RuntimeError("ADS returned no dialog snapshot")
-    encoded = result.pop("image_png_base64", None)
-    if not isinstance(encoded, str) or not encoded:
-        raise RuntimeError("ADS returned no dialog image")
-    image = base64.b64decode(encoded, validate=True)
-    with path.open("xb") as stream:
-        stream.write(image)
-    result["image_path"] = str(path)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -106,12 +72,10 @@ def build_parser() -> argparse.ArgumentParser:
     use = instances_commands.add_parser("use")
     use.add_argument("instance_id")
 
-    compatibility = commands.add_parser("compatibility")
-    compatibility_commands = compatibility.add_subparsers(
-        dest="compatibility_command", required=True
+    profiles = commands.add_parser(
+        "profiles", help="Inspect supported ADS DE/DDS profiles and live sessions."
     )
-    compatibility_explain = compatibility_commands.add_parser("explain")
-    compatibility_explain.add_argument("--ads")
+    profiles.add_argument("--config-dir", type=Path, help="Explicit ADS hpeesof/config directory.")
 
     docs = commands.add_parser("docs")
     docs_commands = docs.add_subparsers(dest="docs_command", required=True)
@@ -170,117 +134,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Do not enrich local docs in the background.",
     )
 
-    quickstart_parser = commands.add_parser("quickstart")
-    quickstart_parser.add_argument("--ads")
-    quickstart_parser.add_argument("--workspace", type=Path)
-    quickstart_parser.add_argument("--timeout", type=float, default=300)
-    quickstart_parser.add_argument(
-        "--config-dir", type=Path, help="Explicit ADS hpeesof/config directory."
-    )
-
-    launch_parser = commands.add_parser(
-        "launch", help="Launch or safely reuse a workspace-bound ADS session."
-    )
-    launch_parser.add_argument(
-        "--ads",
-        help="Configured ADS instance id. Uses the explicit default when omitted.",
-    )
-    launch_parser.add_argument(
-        "--workspace", type=Path, required=True, help="Existing ADS workspace to open."
-    )
-    launch_parser.add_argument(
-        "--slot", help="Bridge slot. Defaults to the selected ADS instance id."
-    )
-    launch_parser.add_argument(
-        "--display", help="Linux/X display for this ADS session, for example :4."
-    )
-    launch_parser.add_argument(
-        "--timeout",
-        type=float,
-        default=120.0,
-        help="Seconds to wait for the DE bridge.",
-    )
-    launch_parser.add_argument(
-        "--reuse-existing",
-        action="store_true",
-        help="Reuse the same slot only if it has no workspace or already has the requested workspace.",
-    )
-    launch_parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Validate and print the launch plan only.",
-    )
-
-    status_parser = commands.add_parser(
-        "status", help="Report managed and externally owned ADS sessions."
-    )
-    status_parser.add_argument("--slot")
-
-    disconnect_parser = commands.add_parser(
-        "disconnect", help="End the stateless client interaction without closing ADS."
-    )
-    disconnect_parser.add_argument("--slot")
-
-    shutdown_parser = commands.add_parser(
-        "shutdown", help="Safely exit an agent-owned ADS session."
-    )
-    shutdown_parser.add_argument(
-        "--slot",
-        help="May be omitted only when exactly one agent-owned session is live.",
-    )
-    shutdown_parser.add_argument(
-        "--timeout",
-        type=float,
-        default=30.0,
-        help="Seconds to wait for ADS to exit normally.",
-    )
-
-    host_ui = commands.add_parser(
-        "host-ui",
-        help="Observe or act on one nonce-bound pre-bridge host window.",
-    )
-    host_ui_commands = host_ui.add_subparsers(dest="host_ui_command", required=True)
-    host_ui_snapshot_parser = host_ui_commands.add_parser(
-        "snapshot",
-        help="List visible candidate windows and optionally capture one targeted image.",
-    )
-    host_ui_snapshot_parser.add_argument("--slot", required=True)
-    host_ui_snapshot_parser.add_argument("--window-id")
-    host_ui_snapshot_parser.add_argument("--image-out", type=Path)
-    host_ui_action_parser = host_ui_commands.add_parser(
-        "action",
-        help="Perform one fingerprint-bound click or native close on a pre-bridge window.",
-    )
-    host_ui_action_parser.add_argument("--slot", required=True)
-    host_ui_action_parser.add_argument("--window-id", required=True)
-    host_ui_action_parser.add_argument("--fingerprint", required=True)
-    operation = host_ui_action_parser.add_mutually_exclusive_group(required=True)
-    operation.add_argument("--click", nargs=2, type=int, metavar=("X", "Y"))
-    operation.add_argument("--close", action="store_true")
-    host_ui_action_parser.add_argument("--risk", choices=("low", "medium", "high"), required=True)
-    host_ui_action_parser.add_argument(
-        "--authorization",
-        choices=("automatic", "workflow-policy", "user-confirmed"),
-        required=True,
-    )
-    host_ui_action_parser.add_argument("--reason", required=True)
-
-    examples = commands.add_parser("examples")
-    examples_commands = examples.add_subparsers(dest="examples_command", required=True)
-    examples_commands.add_parser("list")
-    examples_show = examples_commands.add_parser("show")
-    examples_show.add_argument("name")
-    examples_run = examples_commands.add_parser("run")
-    examples_run.add_argument("name")
-    examples_run.add_argument("--ads")
-    examples_run.add_argument("--ads-root", action="append", type=Path, default=[])
-    examples_run.add_argument("--search-root", action="append", type=Path, default=[])
-    examples_run.add_argument("--workspace", type=Path)
-    examples_run.add_argument("--dataset", type=Path)
-    examples_run.add_argument("--slot")
-    examples_run.add_argument("--timeout", type=float, default=300)
-    examples_run.add_argument("--config-dir", type=Path)
-
     skill = commands.add_parser("skill")
     skill_commands = skill.add_subparsers(dest="skill_command", required=True)
     for name in ("status", "install", "uninstall"):
@@ -309,68 +162,9 @@ def build_parser() -> argparse.ArgumentParser:
     addon_uninstall.add_argument("--config-dir", type=Path)
     addon_uninstall.add_argument("--profile", choices=("de", "dds", "both"), default="both")
 
-    bridge = commands.add_parser("bridge")
-    bridge_commands = bridge.add_subparsers(dest="bridge_command", required=True)
-    bridge_sessions = bridge_commands.add_parser("sessions")
-    bridge_sessions.add_argument("--profile", choices=("de", "dds"))
-    for name in ("ping", "status", "capabilities"):
-        item = bridge_commands.add_parser(name)
-        item.add_argument("--profile", choices=("de", "dds"), default="de")
-        item.add_argument("--slot")
-    bridge_runtime_snapshot = bridge_commands.add_parser(
-        "runtime-snapshot",
-        help="Return one compact, revision-aware view of the selected live ADS runtime.",
-    )
-    bridge_runtime_snapshot.add_argument("--profile", choices=("de", "dds"), default="de")
-    bridge_runtime_snapshot.add_argument("--slot")
-    bridge_runtime_snapshot.add_argument("--detail", choices=("compact", "full"), default="compact")
-    bridge_runtime_snapshot.add_argument("--since-revision")
-    for name in ("context-capabilities", "context-list"):
-        item = bridge_commands.add_parser(name)
-        item.add_argument("--profile", choices=("de", "dds"), default="de")
-        item.add_argument("--slot")
-    for name in ("context-get", "context-refresh", "context-drop"):
-        item = bridge_commands.add_parser(name)
-        item.add_argument("context", help="Context id or ADS_CONTEXT handle.")
-        item.add_argument("--profile", choices=("de", "dds"), default="de")
-        item.add_argument("--slot")
-    bridge_dialog_snapshot = bridge_commands.add_parser(
-        "dialog-snapshot", help="Inspect the active modal dialog through Qt semantics."
-    )
-    bridge_dialog_snapshot.add_argument("--profile", choices=("de", "dds"), default="de")
-    bridge_dialog_snapshot.add_argument("--slot")
-    bridge_dialog_snapshot.add_argument(
-        "--image-out",
-        type=Path,
-        help="Write a Qt-captured PNG for Agent vision fallback; never overwrites.",
-    )
-    bridge_dialog_watch = bridge_commands.add_parser(
-        "dialog-watch",
-        help="Wait on an independent client lane until a modal dialog appears.",
-    )
-    bridge_dialog_watch.add_argument("--profile", choices=("de", "dds"), default="de")
-    bridge_dialog_watch.add_argument("--slot")
-    bridge_dialog_watch.add_argument("--timeout", type=float, default=3600.0)
-    bridge_dialog_watch.add_argument("--poll", type=float, default=1.0)
-    bridge_dialog_watch.add_argument("--image-out", type=Path)
-    bridge_dialog_action = bridge_commands.add_parser(
-        "dialog-action", help="Schedule one fingerprint-bound modal button action."
-    )
-    bridge_dialog_action.add_argument("--profile", choices=("de", "dds"), default="de")
-    bridge_dialog_action.add_argument("--slot")
-    bridge_dialog_action.add_argument("--fingerprint", required=True)
-    bridge_dialog_action.add_argument("--button-id", required=True)
-    bridge_dialog_action.add_argument("--risk", choices=("low", "medium", "high"), required=True)
-    bridge_dialog_action.add_argument(
-        "--authorization",
-        choices=("automatic", "workflow-policy", "user-confirmed"),
-        required=True,
-    )
-    bridge_dialog_action.add_argument("--reason", required=True)
-
     runtime = commands.add_parser(
         "runtime",
-        help="Serve the generic EDA Runtime protocol over one persistent stdio channel.",
+        help="Serve the EDA Bridge Protocol v2 over one persistent stdio channel.",
     )
     runtime_commands = runtime.add_subparsers(dest="runtime_command", required=True)
     runtime_serve = runtime_commands.add_parser(
@@ -387,7 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
     runtime_worker.add_argument("--ledger", type=Path, required=True)
     runtime_worker.add_argument("--job-id", required=True)
     runtime_execute = runtime_commands.add_parser(
-        "execute", help="Execute one Runtime request JSON file."
+        "execute", help="Execute one Protocol v2 Runtime request JSON file."
     )
     runtime_execute.add_argument("--request", type=Path, required=True)
     runtime_execute.add_argument("--ledger", type=Path)
@@ -400,9 +194,9 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             from .runtime_adapter import run_worker
 
             result = run_worker(args.jobs, args.ledger, args.job_id)
-            return result.to_dict(), 0 if result.status == "passed" else 2
+            return result.to_dict(), 0 if result.ok else 2
         if args.runtime_command == "execute":
-            from eda_bridge_runtime import RequestEnvelope
+            from eda_bridge_runtime.protocol import RequestEnvelope
 
             from .runtime_adapter import build_runtime, default_ledger_path
 
@@ -410,7 +204,7 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
                 json.loads(args.request.read_text(encoding="utf-8"))
             )
             result = build_runtime(args.ledger or default_ledger_path()).execute(envelope)
-            return result.to_dict(), 0 if result.status == "passed" else 2
+            return result.to_dict(), 0 if result.ok else 2
         if args.runtime_command == "serve":
             from .runtime_adapter import default_ledger_path, serve
 
@@ -437,8 +231,12 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             }, 0
         if args.instances_command == "use":
             return set_default(args.instance_id), 0
-    if args.command == "compatibility":
-        return explain(select_instance(args.ads)), 0
+    if args.command == "profiles":
+        return {
+            "profiles": ("de", "dds"),
+            "addon": addon_status(args.config_dir),
+            "sessions": list_sessions(),
+        }, 0
     if args.command == "docs":
         instance = select_instance(args.ads)
         if args.docs_command == "symbol":
@@ -470,62 +268,6 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             start_docs_build=not args.no_background_docs,
         )
         return payload, 0 if payload.get("status") == "ready" else 2
-    if args.command == "quickstart":
-        return quickstart(args.ads, args.workspace, args.timeout, args.config_dir)
-    if args.command == "launch":
-        payload = launch_session(
-            args.ads,
-            args.workspace,
-            slot=args.slot,
-            display=args.display,
-            wait_seconds=args.timeout,
-            reuse_existing=args.reuse_existing,
-            dry_run=args.dry_run,
-        )
-        return payload, 0 if payload.get("status") in {"ready", "planned"} else 2
-    if args.command == "status":
-        return session_status(args.slot), 0
-    if args.command == "disconnect":
-        return disconnect_session(args.slot), 0
-    if args.command == "shutdown":
-        payload = shutdown_session(args.slot, args.timeout)
-        return payload, 0 if payload.get("status") == "exited" else 2
-    if args.command == "host-ui":
-        if args.host_ui_command == "snapshot":
-            image_path = _dialog_image_path(args.image_out)
-            payload = host_ui_snapshot(args.slot, window_id=args.window_id, image_out=image_path)
-            return payload, 0 if payload.get("status") == "ready" else 2
-        if args.host_ui_command == "action":
-            point = args.click or (None, None)
-            payload = host_ui_action(
-                args.slot,
-                window_id=args.window_id,
-                fingerprint=args.fingerprint,
-                operation="close" if args.close else "click",
-                x=point[0],
-                y=point[1],
-                risk=args.risk,
-                authorization=args.authorization,
-                reason=args.reason,
-            )
-            return payload, 0
-    if args.command == "examples":
-        if args.examples_command == "list":
-            return list_examples(), 0
-        if args.examples_command == "show":
-            return show_example(args.name), 0
-        if args.examples_command == "run":
-            return run_example(
-                args.name,
-                instance_id=args.ads,
-                ads_roots=args.ads_root,
-                search_roots=args.search_root,
-                workspace=args.workspace,
-                dataset=args.dataset,
-                slot=args.slot,
-                timeout=args.timeout,
-                config_dir=args.config_dir,
-            )
     if args.command == "skill":
         if args.skill_command == "status":
             return skill_status(args.selection, target=args.target, root=args.root), 0
@@ -547,82 +289,6 @@ def run(args: argparse.Namespace) -> tuple[Any, int]:
             return addon_status(args.config_dir), 0
         if args.addon_command == "uninstall":
             return uninstall_addon(args.config_dir, profiles), 0
-    if args.command == "bridge":
-        if args.bridge_command == "sessions":
-            return {"sessions": list_sessions(args.profile)}, 0
-        if args.bridge_command in {"ping", "status", "capabilities"}:
-            response = request(args.bridge_command, {}, args.slot, args.profile)
-            return response, 0 if response.get("ok") else 2
-        if args.bridge_command == "runtime-snapshot":
-            payload = {"detail": args.detail}
-            if args.since_revision:
-                payload["since_revision"] = args.since_revision
-            response = request("runtime_snapshot", payload, args.slot, args.profile)
-            return response, 0 if response.get("ok") else 2
-        if args.bridge_command in {"context-capabilities", "context-list"}:
-            command = args.bridge_command.replace("-", "_")
-            response = request(command, {}, args.slot, args.profile)
-            return response, 0 if response.get("ok") else 2
-        if args.bridge_command in {"context-get", "context-refresh", "context-drop"}:
-            command = args.bridge_command.replace("-", "_")
-            response = request(command, {"context": args.context}, args.slot, args.profile)
-            return response, 0 if response.get("ok") else 2
-        if args.bridge_command == "dialog-snapshot":
-            image_path = _dialog_image_path(args.image_out)
-            response = request(
-                "dialog_snapshot",
-                {"include_image": image_path is not None},
-                args.slot,
-                args.profile,
-            )
-            if image_path is not None:
-                _store_dialog_image(response, image_path)
-            return response, 0 if response.get("ok") else 2
-        if args.bridge_command == "dialog-watch":
-            image_path = _dialog_image_path(args.image_out)
-            deadline = time.monotonic() + max(0.0, args.timeout)
-            last_response: dict[str, Any] | None = None
-            while True:
-                last_response = request(
-                    "dialog_snapshot", {"include_image": False}, args.slot, args.profile
-                )
-                if not last_response.get("ok"):
-                    return last_response, 2
-                result = last_response.get("result")
-                if isinstance(result, dict) and result.get("present") is True:
-                    if image_path is not None:
-                        last_response = request(
-                            "dialog_snapshot",
-                            {"include_image": True},
-                            args.slot,
-                            args.profile,
-                        )
-                        _store_dialog_image(last_response, image_path)
-                    return last_response, 0
-                if time.monotonic() >= deadline:
-                    return {
-                        "status": "timeout",
-                        "dialog_present": False,
-                        "slot": args.slot,
-                        "profile": args.profile,
-                    }, 2
-                time.sleep(max(0.1, args.poll))
-        if args.bridge_command == "dialog-action":
-            response = request(
-                "dialog_action",
-                {
-                    "dialog_fingerprint": args.fingerprint,
-                    "button_id": args.button_id,
-                    "decision": {
-                        "risk": args.risk,
-                        "authorization": args.authorization,
-                        "reason": args.reason,
-                    },
-                },
-                args.slot,
-                args.profile,
-            )
-            return response, 0 if response.get("ok") else 2
     raise ValueError("Unhandled command")
 
 

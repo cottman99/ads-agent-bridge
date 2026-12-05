@@ -1,4 +1,4 @@
-"""Standard-library-only contracts shared by the embedded bridge runtime."""
+"""Standard-library-only contracts shared by the embedded ADS bridge server."""
 
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ _CAPABILITY_SPECS: tuple[dict[str, Any], ...] = (
         "profiles": ("de", "dds"),
         "mutates": False,
         "latency_class": "fast",
-        "requirements": ("context-registry", "context-handle"),
+        "requirements": ("context-registry",),
     },
     {
         "id": "context_capture_workspace",
@@ -111,22 +111,13 @@ _CAPABILITY_SPECS: tuple[dict[str, Any], ...] = (
         "input_schema": {"required": ("path",), "optional": ()},
     },
     {
-        "id": "context_refresh",
-        "category": "context",
+        "id": "session_info",
+        "category": "discovery",
         "safety": "safe",
         "profiles": ("de", "dds"),
         "mutates": False,
         "latency_class": "fast",
-        "requirements": ("context-registry", "context-handle"),
-    },
-    {
-        "id": "context_drop",
-        "category": "context",
-        "safety": "safe",
-        "profiles": ("de", "dds"),
-        "mutates": False,
-        "latency_class": "fast",
-        "requirements": ("context-registry", "context-handle"),
+        "requirements": (),
     },
     {
         "id": "dds_readback",
@@ -156,46 +147,6 @@ _CAPABILITY_SPECS: tuple[dict[str, Any], ...] = (
         "requirements": ("de-python", "workspace-path"),
     },
     {
-        "id": "design.live_patch",
-        "category": "design",
-        "safety": "bounded",
-        "profiles": ("de",),
-        "mutates": True,
-        "latency_class": "fast",
-        "requirements": ("de-python", "de-app", "exact-design-identity"),
-        "input_schema": {
-            "required": ("design", "operations"),
-            "optional": (
-                "schema_version",
-                "patch_id",
-                "expected_revision",
-                "conflict_policy",
-                "validation",
-                "activate",
-            ),
-            "operation_schema": "eda.live-edit/v1 + ads.live-design-operation/v2",
-        },
-    },
-    {
-        "id": "design.live_finalize",
-        "category": "design",
-        "safety": "bounded",
-        "profiles": ("de",),
-        "mutates": True,
-        "latency_class": "fast",
-        "requirements": ("de-python", "de-app", "exact-design-identity"),
-        "input_schema": {
-            "required": ("design", "action"),
-            "optional": ("activate", "decision", "patch_id"),
-            "action_enum": (
-                "keep_unsaved",
-                "save",
-                "discard_unsaved",
-                "rollback_patch",
-            ),
-        },
-    },
-    {
         "id": "safe_shutdown",
         "category": "lifecycle",
         "safety": "bounded",
@@ -218,53 +169,17 @@ _CAPABILITY_SPECS: tuple[dict[str, Any], ...] = (
         ),
     },
     {
-        "id": "vnext_context",
-        "category": "vnext",
-        "safety": "safe",
+        "id": "eda.inspect",
+        "category": "execution",
+        "safety": "native",
         "profiles": ("de", "dds"),
         "mutates": False,
-        "latency_class": "fast",
-        "requirements": ("context-registry",),
-    },
-    {
-        "id": "vnext_staging_snapshot",
-        "category": "vnext",
-        "safety": "safe",
-        "profiles": ("de", "dds"),
-        "mutates": False,
-        "latency_class": "fast",
+        "latency_class": "variable",
         "requirements": (),
     },
     {
-        "id": "vnext_staging_upsert",
-        "category": "vnext",
-        "safety": "safe",
-        "profiles": ("de", "dds"),
-        "mutates": False,
-        "latency_class": "fast",
-        "requirements": (),
-    },
-    {
-        "id": "vnext_staging_dispatch",
-        "category": "vnext",
-        "safety": "safe",
-        "profiles": ("de", "dds"),
-        "mutates": False,
-        "latency_class": "fast",
-        "requirements": (),
-    },
-    {
-        "id": "vnext_staging_clear",
-        "category": "vnext",
-        "safety": "safe",
-        "profiles": ("de", "dds"),
-        "mutates": False,
-        "latency_class": "fast",
-        "requirements": (),
-    },
-    {
-        "id": "vnext_live_run",
-        "category": "vnext",
+        "id": "eda.live_patch",
+        "category": "execution",
         "safety": "native",
         "profiles": ("de", "dds"),
         "mutates": True,
@@ -272,39 +187,19 @@ _CAPABILITY_SPECS: tuple[dict[str, Any], ...] = (
         "requirements": (),
     },
     {
-        "id": "vnext_live_rollback",
-        "category": "vnext",
+        "id": "eda.rollback",
+        "category": "execution",
         "safety": "bounded",
         "profiles": ("de",),
         "mutates": True,
         "latency_class": "fast",
         "requirements": ("de-python", "de-app"),
     },
-    {
-        "id": "native.execute",
-        "category": "native",
-        "safety": "native",
-        "profiles": ("de", "dds"),
-        "mutates": True,
-        "latency_class": "variable",
-        "requirements": ("context-registry", "exact-design-identity"),
-        "input_schema": {
-            "required": (
-                "plan",
-                "context",
-                "generation",
-                "admission",
-                "purpose",
-                "install_root",
-            ),
-            "optional": (),
-        },
-    },
 )
 
 
 def capability_specs() -> list[dict[str, Any]]:
-    """Return a mutable JSON-shaped copy of the canonical command catalog."""
+    """Return a mutable JSON-shaped copy of the canonical embedded command catalog."""
 
     records = copy.deepcopy(list(_CAPABILITY_SPECS))
     for record in records:
@@ -314,8 +209,6 @@ def capability_specs() -> list[dict[str, Any]]:
         if input_schema:
             input_schema["required"] = list(input_schema.get("required", ()))
             input_schema["optional"] = list(input_schema.get("optional", ()))
-            if "action_enum" in input_schema:
-                input_schema["action_enum"] = list(input_schema["action_enum"])
     return records
 
 

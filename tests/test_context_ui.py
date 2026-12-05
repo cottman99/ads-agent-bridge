@@ -92,6 +92,17 @@ class Menu:
     def find_action(self, text):
         return next((action for action in self._actions if action.text() == text), None)
 
+    def find_menu(self, title):
+        for action in self._actions:
+            if action.menu() is not None and action.text() == title:
+                return action.menu()
+        return None
+
+    def add_menu(self, menu):
+        action = Action(menu.title())
+        action._menu = menu
+        self._actions.append(action)
+
 
 class MainWindow:
     def __init__(self):
@@ -152,7 +163,10 @@ def _keysight_modules(monkeypatch, de=None, de_app=None, dds=None, dds_app=None)
         monkeypatch.setitem(sys.modules, "keysight.ads.dds.app", dds_app)
 
 
-def test_de_registers_and_removes_callbacks_and_captures_exact_tree_selection(monkeypatch):
+def test_de_exposes_only_copy_for_ai_and_captures_tree_and_design_selection(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.delenv("ADS_AGENT_HOST_TAG", raising=False)
     context, context_ui, clipboard = _load_modules(monkeypatch)
     application = SimpleNamespace(
         popup={},
@@ -164,18 +178,39 @@ def test_de_registers_and_removes_callbacks_and_captures_exact_tree_selection(mo
         remove_popup_callback=lambda name: application.popup.pop(name, None),
         remove_main_popup_callback=lambda name: application.main_popup.pop(name, None),
     )
-    selected = SimpleNamespace(
-        full_path_name="C:/demo_wrk/data/out.ds",
-        name="out.ds",
-        item_type=SimpleNamespace(name="DS"),
-        is_workspace=False,
-        is_folder=False,
-        is_library=False,
-        is_cell=False,
-        is_view=False,
-        lib_name="",
-        cell_name="",
-        view_name="",
+    selected = [
+        SimpleNamespace(
+            full_path_name="C:/demo_wrk/data/out.ds",
+            name="out.ds",
+            item_type=SimpleNamespace(name="DS"),
+            is_workspace=False,
+            is_folder=False,
+            is_library=False,
+            is_cell=False,
+            is_view=False,
+            lib_name="",
+            cell_name="",
+            view_name="",
+        ),
+        SimpleNamespace(
+            full_path_name="C:/demo_wrk/demo_lib/amp/schematic",
+            name="schematic",
+            item_type=SimpleNamespace(name="VIEW"),
+            is_workspace=False,
+            is_folder=False,
+            is_library=False,
+            is_cell=False,
+            is_view=True,
+            lib_name="demo_lib",
+            cell_name="amp",
+            view_name="schematic",
+        ),
+    ]
+    design = SimpleNamespace(
+        lib_name="demo_lib",
+        cell_name="LNA_Stage1",
+        view_name="schematic",
+        selected_objects=[SimpleNamespace(name="R1", master_lcv_name="ads_rflib:R:symbol")],
     )
     de = types.ModuleType("keysight.ads.de")
     de.workspace_is_open = lambda: True
@@ -185,30 +220,46 @@ def test_de_registers_and_removes_callbacks_and_captures_exact_tree_selection(mo
     de_app.WindowType = SimpleNamespace(SCHEMATIC_WINDOW=1, LAYOUT_WINDOW=2, SYMBOL_WINDOW=3)
     de_app.Action = Action
     de_app.Menu = Menu
-    de_app.experimental = SimpleNamespace(selected_workspace_items=lambda: [selected])
+    de_app.experimental = SimpleNamespace(selected_workspace_items=lambda: selected)
     de_app.get_design_in_uu_from_window = lambda window: window.design
     _keysight_modules(monkeypatch, de=de, de_app=de_app)
 
-    registry = context.ContextRegistry("de", slot="unit")
+    registry = context.ContextRegistry("de", slot="unit", contexts_directory=tmp_path)
     ui = context_ui.ContextUi("de", registry)
     ui.setup()
 
+    assert context_ui.ACTION_NAME == "Copy for AI"
     assert context_ui.DE_POPUP_CALLBACK in application.popup
     assert context_ui.DE_MAIN_POPUP_CALLBACK in application.main_popup
-    popup = Menu()
-    application.main_popup[context_ui.DE_MAIN_POPUP_CALLBACK](popup, object())
-    popup.find_action(context_ui.ACTION_NAME).triggered.emit()
-    captured = registry.list()[0]
-    assert captured["target"]["kind"] == "dataset-ref"
-    assert captured["target"]["identity"]["workspace_path"] == "C:/demo_wrk"
-    assert clipboard.text.startswith("EDA_CONTEXT:v2:")
+
+    # Workspace tree popup has ONLY ONE action: "Copy for AI"
+    tree_popup = Menu()
+    application.main_popup[context_ui.DE_MAIN_POPUP_CALLBACK](tree_popup, object())
+    assert [a.text() for a in tree_popup.actions()] == ["Copy for AI"]
+    tree_popup.find_action("Copy for AI").triggered.emit()
+    captured_tree = registry.list()[0]
+    assert len(captured_tree["selection"]) == 2
+    assert clipboard.text == captured_tree["markdown"]
+    assert clipboard.text.startswith("[ADS · demo_wrk · out.ds,amp](eda://c/")
+
+    # Design popup has ONLY ONE action: "Copy for AI"
+    design_popup = Menu()
+    win = SimpleNamespace(window_type=de_app.WindowType.SCHEMATIC_WINDOW, design=design)
+    application.popup[context_ui.DE_POPUP_CALLBACK](design_popup, win)
+    assert [a.text() for a in design_popup.actions()] == ["Copy for AI"]
+    design_action = design_popup.find_action("Copy for AI")
+    design_action.callback(design_action, win)
+    captured_design = registry.list()[0]
+    assert clipboard.text == captured_design["markdown"]
+    assert clipboard.text.startswith("[ADS · LNA_Stage1 · R1](eda://c/")
 
     ui.stop()
     assert application.popup == {}
     assert application.main_popup == {}
 
 
-def test_dds_popup_accepts_empty_selection_and_unregisters_returned_handles(monkeypatch):
+def test_dds_popup_exposes_only_copy_for_ai_and_unregisters_callbacks(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("ADS_AGENT_HOST_TAG", raising=False)
     context, context_ui, clipboard = _load_modules(monkeypatch)
     registered = {}
     unregistered = []
@@ -226,7 +277,7 @@ def test_dds_popup_accepts_empty_selection_and_unregisters_returned_handles(monk
     dds_app.WindowChange = SimpleNamespace(OPENED="opened")
     _keysight_modules(monkeypatch, dds=dds, dds_app=dds_app)
 
-    registry = context.ContextRegistry("dds", slot="unit")
+    registry = context.ContextRegistry("dds", slot="unit", contexts_directory=tmp_path)
     ui = context_ui.ContextUi("dds", registry)
     ui.setup()
     popup = Menu()
@@ -235,18 +286,22 @@ def test_dds_popup_accepts_empty_selection_and_unregisters_returned_handles(monk
     )
     window = SimpleNamespace(current_page=SimpleNamespace(name="Main"))
     registered["popup"][1](popup, dds_file, window, object())
-    popup.find_action(context_ui.ACTION_NAME).triggered.emit()
+    assert [a.text() for a in popup.actions()] == ["Copy for AI"]
+    popup.find_action("Copy for AI").triggered.emit()
 
     captured = registry.list()[0]
-    assert captured["selection"]["count"] == 0
-    assert captured["target"]["kind"] == "dds-page"
-    assert clipboard.text.startswith("EDA_CONTEXT:v2:")
+    assert captured["selection"] == []
+    assert captured["scope"] == "dds"
+    assert clipboard.text == captured["markdown"]
+    assert clipboard.text.startswith("[DDS · report.dds#Main](eda://c/")
     ui.stop()
     assert ("popup", "popup-token") in unregistered
     assert ("window", "window-token") in unregistered
 
 
-def test_dds_opened_window_gets_owned_top_level_menu(monkeypatch):
+def test_dds_opened_window_gets_owned_top_level_menu_with_single_copy_for_ai(
+    tmp_path: Path, monkeypatch
+):
     context, context_ui, _clipboard = _load_modules(monkeypatch)
     registered = {}
     main_window = MainWindow()
@@ -264,7 +319,7 @@ def test_dds_opened_window_gets_owned_top_level_menu(monkeypatch):
     dds_app.get_pyside_main_window = lambda window: main_window
     _keysight_modules(monkeypatch, dds=dds, dds_app=dds_app)
 
-    registry = context.ContextRegistry("dds", slot="unit")
+    registry = context.ContextRegistry("dds", slot="unit", contexts_directory=tmp_path)
     ui = context_ui.ContextUi("dds", registry)
     ui.setup()
     dds_file = SimpleNamespace(
@@ -276,4 +331,4 @@ def test_dds_opened_window_gets_owned_top_level_menu(monkeypatch):
     menu_action = main_window.menubar.find_action(context_ui.MENU_NAME)
     assert menu_action is not None
     assert menu_action.menu().objectName() == context_ui.QT_MENU_OBJECT_NAME
-    assert menu_action.menu().find_action(context_ui.ACTION_NAME) is not None
+    assert [a.text() for a in menu_action.menu().actions()] == ["Copy for AI"]

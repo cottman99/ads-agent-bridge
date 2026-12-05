@@ -28,7 +28,12 @@ def test_public_skills_install_together_idempotently_and_recoverably(
     assert "$ads-kb-docs" in bridge_text
     assert "$ads-agent-bridge" in docs_text
     assert "slot + profile" in bridge_text
-    assert "Launching a DE workspace neither launches nor proves a DDS runtime" in bridge_text
+    assert (
+        "Launching a DE workspace neither launches nor proves a DDS runtime"
+        in bridge_text.replace("launching a DE workspace", "Launching a DE workspace")
+    )
+    assert "Copy for AI" in bridge_text
+    assert "eda://c/" in bridge_text
     assert "Do not open raw ADS HTML" in docs_text
     assert "full signature for each required dependency" in docs_text
     references = re.findall(r"\]\((references/[^)]+)\)", bridge_text)

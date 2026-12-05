@@ -41,36 +41,6 @@ def load_server(monkeypatch):
     monkeypatch.setitem(sys.modules, "PySide6", fake_qt)
     sys.modules.pop("ads_agent_bridge.addon.AdsAgentBridge.server", None)
     server = importlib.import_module("ads_agent_bridge.addon.AdsAgentBridge.server")
-    from functools import wraps
-
-    from eda_bridge_runtime.connections import runtime_home
-    from eda_bridge_runtime.lease import LeaseStore
-    from eda_bridge_runtime.protocol import new_id
-
-    original = server._Runtime._dispatch
-
-    @wraps(original)
-    def admitted(self, command, args):
-        store = LeaseStore(runtime_home() / "test-admission.sqlite3")
-        lease = store.acquire("test:session", new_id("test"))
-        try:
-            return original(
-                self,
-                command,
-                {
-                    **args,
-                    "purpose": "Verify native application behavior",
-                    "admission": {
-                        "store": str(runtime_home() / "test-admission.sqlite3"),
-                        "leases": [lease.__dict__],
-                    },
-                },
-            )
-        finally:
-            store.release(lease)
-            store.connection.close()
-
-    server._Runtime._dispatch = admitted
     return server
 
 
@@ -104,290 +74,6 @@ def make_workspace(tmp_path: Path, name: str) -> Path:
     return workspace
 
 
-def test_design_live_patch_updates_current_gui_design_with_readback(
-    monkeypatch,
-) -> None:
-    server = load_server(monkeypatch)
-
-    class Parameter:
-        value = "50 Ohm"
-
-    parameter = Parameter()
-    design = types.SimpleNamespace(
-        lib_name="demo_lib",
-        cell_name="Main",
-        view_name="schematic",
-        instances={"R1": types.SimpleNamespace(parameters={"R": parameter})},
-        save_design=lambda: (_ for _ in ()).throw(AssertionError("must not save")),
-    )
-    window = object()
-    commits: list[str] = []
-
-    class Transaction:
-        def __init__(self, selected_design, label) -> None:
-            assert selected_design is design
-            assert "patch-1" in label
-
-        def __enter__(self):
-            return self
-
-        def commit(self) -> None:
-            commits.append("commit")
-
-        def __exit__(self, exc_type, exc, traceback) -> None:
-            del exc_type, exc, traceback
-
-    runtime = server._Runtime("de", "slot-a")
-    runtime.namespace["de"] = types.SimpleNamespace(
-        db=types.SimpleNamespace(Transaction=Transaction)
-    )
-    runtime.namespace["de_app"] = types.SimpleNamespace(
-        current_window=lambda: window,
-        get_design_in_uu_from_window=lambda selected: design if selected is window else None,
-    )
-
-    result = runtime._dispatch(
-        "design.live_patch",
-        {
-            "design": "demo_lib:Main:schematic",
-            "patch_id": "patch-1",
-            "operations": [
-                {
-                    "op": "set_instance_parameter",
-                    "instance": "R1",
-                    "parameter": "R",
-                    "expected_before": "50 Ohm",
-                    "value": "75 Ohm",
-                }
-            ],
-        },
-    )
-
-    assert commits == ["commit"]
-    assert parameter.value == "75 Ohm"
-    assert result["readback"] == [
-        {
-            "instance": "R1",
-            "parameter": "R",
-            "before": "50 Ohm",
-            "actual": "75 Ohm",
-        }
-    ]
-
-
-def test_design_live_patch_adds_instance_and_wire_then_rolls_back_patch(
-    monkeypatch,
-) -> None:
-    server = load_server(monkeypatch)
-
-    class Created:
-        def __init__(self, collection=None, name=None):
-            self.parameters = {"R": types.SimpleNamespace(value="50 Ohm")}
-            self._collection = collection
-            self._name = name
-            self.deleted = False
-
-        def delete_object(self):
-            self.deleted = True
-            if self._collection is not None:
-                self._collection.pop(self._name, None)
-
-    instances = {}
-    wires = []
-
-    def add_instance(item, at, **kwargs):
-        assert item == ("ads_rflib", "R", "symbol")
-        assert at == (1.0, 2.0)
-        created = Created(instances, kwargs["name"])
-        instances[kwargs["name"]] = created
-        return created
-
-    def add_wire(points):
-        assert points == [(1.0, 2.0), (3.0, 2.0)]
-        wire = Created()
-        wire.add_wire_label = lambda label: setattr(wire, "label", label)
-        wires.append(wire)
-        return wire
-
-    design = types.SimpleNamespace(
-        lib_name="demo_lib",
-        cell_name="Main",
-        view_name="schematic",
-        instances=instances,
-        add_instance=add_instance,
-        add_wire=add_wire,
-    )
-
-    class Transaction:
-        def __init__(self, selected_design, label):
-            assert selected_design is design
-            assert "patch-objects" in label
-
-        def __enter__(self):
-            return self
-
-        def commit(self):
-            pass
-
-        def __exit__(self, *_args):
-            pass
-
-    runtime = server._Runtime("de", "slot-a")
-    runtime.namespace["de"] = types.SimpleNamespace(
-        db=types.SimpleNamespace(Transaction=Transaction)
-    )
-    runtime.namespace["de_app"] = types.SimpleNamespace(
-        current_window=lambda: object(),
-        get_design_in_uu_from_window=lambda _window: design,
-    )
-
-    args = {
-        "design": "demo_lib:Main:schematic",
-        "patch_id": "patch-objects",
-        "operations": [
-            {
-                "op": "add_instance",
-                "name": "R_AGENT",
-                "item": ["ads_rflib", "R", "symbol"],
-                "at": [1.0, 2.0],
-                "parameters": {"R": "75 Ohm"},
-            },
-            {
-                "op": "add_wire",
-                "points": [[1.0, 2.0], [3.0, 2.0]],
-                "label": "AGENT_NET",
-            },
-        ],
-    }
-    created = runtime._dispatch("design.live_patch", args)
-    preserved = runtime._dispatch("design.live_patch", args)
-
-    assert created["reversible"] is True
-    assert preserved["status"] == "preserved"
-    assert instances["R_AGENT"].parameters["R"].value == "75 Ohm"
-    assert wires[0].label == "AGENT_NET"
-
-    rolled_back = runtime._dispatch(
-        "design.live_finalize",
-        {
-            "design": "demo_lib:Main:schematic",
-            "action": "rollback_patch",
-            "patch_id": "patch-objects",
-        },
-    )
-
-    assert rolled_back["action"] == "rollback_patch"
-    assert "R_AGENT" not in instances
-    assert wires[0].deleted is True
-
-
-def test_design_live_patch_refuses_wrong_active_design(monkeypatch) -> None:
-    server = load_server(monkeypatch)
-    design = types.SimpleNamespace(
-        lib_name="other_lib",
-        cell_name="Main",
-        view_name="schematic",
-    )
-    runtime = server._Runtime("de", "slot-a")
-    runtime.namespace["de"] = types.SimpleNamespace(db=types.SimpleNamespace())
-    runtime.namespace["de_app"] = types.SimpleNamespace(
-        current_window=lambda: object(),
-        get_design_in_uu_from_window=lambda window: design,
-    )
-
-    with pytest.raises(RuntimeError, match="Active ADS design mismatch"):
-        runtime._dispatch(
-            "design.live_patch",
-            {
-                "design": "demo_lib:Main:schematic",
-                "operations": [
-                    {
-                        "op": "set_instance_parameter",
-                        "instance": "R1",
-                        "parameter": "R",
-                        "expected_before": "50 Ohm",
-                        "value": "75 Ohm",
-                    }
-                ],
-            },
-        )
-
-
-def test_design_live_patch_can_activate_exact_named_design(monkeypatch) -> None:
-    server = load_server(monkeypatch)
-
-    class Parameter:
-        value = "50 Ohm"
-
-    parameter = Parameter()
-    design = types.SimpleNamespace(
-        lib_name="demo_lib",
-        cell_name="Main",
-        view_name="schematic",
-        instances={"R1": types.SimpleNamespace(parameters={"R": parameter})},
-    )
-    state = {"window": None}
-    target_window = object()
-
-    class Transaction:
-        def __init__(self, selected_design, label) -> None:
-            del selected_design, label
-
-        def __enter__(self):
-            return self
-
-        def commit(self) -> None:
-            pass
-
-        def __exit__(self, exc_type, exc, traceback) -> None:
-            del exc_type, exc, traceback
-
-    def bring_to_top(context) -> None:
-        assert context == "design-context"
-        state["window"] = target_window
-
-    runtime = server._Runtime("de", "slot-a")
-    runtime.namespace["de"] = types.SimpleNamespace(
-        db=types.SimpleNamespace(Transaction=Transaction)
-    )
-    runtime.namespace["de_app"] = types.SimpleNamespace(
-        current_window=lambda: state["window"],
-        get_design_in_uu_from_window=lambda window: (
-            design
-            if window is target_window
-            else (_ for _ in ()).throw(RuntimeError("not a design window"))
-        ),
-    )
-    runtime.namespace["ael"] = types.SimpleNamespace(
-        call=types.SimpleNamespace(
-            de_get_design_context_from_name=lambda name: (
-                "design-context" if name == "demo_lib:Main:schematic" else None
-            ),
-            de_bring_context_to_top_or_open_new_window=bring_to_top,
-        )
-    )
-
-    result = runtime._dispatch(
-        "design.live_patch",
-        {
-            "design": "demo_lib:Main:schematic",
-            "activate": True,
-            "operations": [
-                {
-                    "op": "set_instance_parameter",
-                    "instance": "R1",
-                    "parameter": "R",
-                    "expected_before": "50 Ohm",
-                    "value": "75 Ohm",
-                }
-            ],
-        },
-    )
-
-    assert result["status"] == "passed"
-    assert parameter.value == "75 Ohm"
-
-
 def test_context_capture_active_design_reuses_context_registry(monkeypatch) -> None:
     server = load_server(monkeypatch)
     design = types.SimpleNamespace()
@@ -400,7 +86,7 @@ def test_context_capture_active_design_reuses_context_registry(monkeypatch) -> N
                 window=observed_window,
                 surface=surface,
             )
-            or {"context_id": "ctx_live", "target": {"kind": "design"}}
+            or {"id": "7f3a9c", "uri": "eda://c/7f3a9c"}
         )
     )
     runtime = server._Runtime("de", "slot-a")
@@ -412,7 +98,7 @@ def test_context_capture_active_design_reuses_context_registry(monkeypatch) -> N
 
     result = runtime._context_capture_active_design()
 
-    assert result["context_id"] == "ctx_live"
+    assert result["id"] == "7f3a9c"
     assert captured == {
         "design": design,
         "window": window,
@@ -420,84 +106,14 @@ def test_context_capture_active_design_reuses_context_registry(monkeypatch) -> N
     }
 
 
-def test_design_live_finalize_enforces_discard_ownership(monkeypatch) -> None:
-    server = load_server(monkeypatch)
-    calls = []
-    design = types.SimpleNamespace(
-        lib_name="demo_lib",
-        cell_name="Main",
-        view_name="schematic",
-        save_design=lambda: calls.append("save"),
-        revert_design=lambda: calls.append("discard"),
-    )
-    window = object()
-    runtime = server._Runtime("de", "slot-a")
-    runtime.namespace["de_app"] = types.SimpleNamespace(
-        current_window=lambda: window,
-        get_design_in_uu_from_window=lambda observed: design if observed is window else None,
-    )
-    args = {
-        "design": "demo_lib:Main:schematic",
-        "action": "discard_unsaved",
-        "decision": {
-            "authorization": "agent-owned-session",
-            "reason": "Discard an agent-owned disposable candidate",
-        },
-    }
-
-    monkeypatch.delenv("ADS_AGENT_MANAGED_SESSION_ID", raising=False)
-    with pytest.raises(PermissionError, match="managed ADS session"):
-        runtime._dispatch("design.live_finalize", args)
-
-    monkeypatch.setenv("ADS_AGENT_MANAGED_SESSION_ID", "managed-1")
-    result = runtime._dispatch("design.live_finalize", args)
-
-    assert result["action"] == "discard_unsaved"
-    assert calls == ["discard"]
-
-
-def test_design_live_finalize_save_requires_explicit_decision(monkeypatch) -> None:
-    server = load_server(monkeypatch)
-    calls = []
-    design = types.SimpleNamespace(
-        lib_name="demo_lib",
-        cell_name="Main",
-        view_name="schematic",
-        save_design=lambda: calls.append("save"),
-    )
-    runtime = server._Runtime("de", "slot-a")
-    runtime.namespace["de_app"] = types.SimpleNamespace(
-        current_window=lambda: object(),
-        get_design_in_uu_from_window=lambda _window: design,
-    )
-
-    with pytest.raises(ValueError, match="decision object"):
-        runtime._dispatch(
-            "design.live_finalize",
-            {"design": "demo_lib:Main:schematic", "action": "save"},
-        )
-    result = runtime._dispatch(
-        "design.live_finalize",
-        {
-            "design": "demo_lib:Main:schematic",
-            "action": "save",
-            "decision": {
-                "authorization": "user-confirmed",
-                "reason": "User explicitly requested save",
-            },
-        },
-    )
-
-    assert result["action"] == "save"
-    assert calls == ["save"]
-
-
-def test_context_registry_commands_are_safe_and_handle_addressable(monkeypatch) -> None:
+def test_context_registry_commands_are_safe_and_uri_addressable(
+    tmp_path: Path, monkeypatch
+) -> None:
     server = load_server(monkeypatch)
     runtime = server._Runtime.__new__(server._Runtime)
     runtime.profile = "de"
     runtime.slot = "unit"
-    runtime.contexts = server.ContextRegistry("de", slot="unit")
+    runtime.contexts = server.ContextRegistry("de", slot="unit", contexts_directory=tmp_path)
     captured = runtime.contexts.capture_design(
         types.SimpleNamespace(
             lib_name="demo_lib",
@@ -508,43 +124,13 @@ def test_context_registry_commands_are_safe_and_handle_addressable(monkeypatch) 
     )
 
     capabilities = runtime._dispatch("capabilities", {})
-    fetched = runtime._dispatch("context_get", {"context": captured["context_ref"]["text"]})
-    serialized = runtime.execute("context_get", {"context": captured["context_id"]})
-    dropped = runtime._dispatch("context_drop", {"context": captured["context_id"]})
+    fetched = runtime._dispatch("context_get", {"context": captured["markdown"]})
+    serialized = runtime.execute("context_get", {"context": captured["id"]})
 
     assert "context_get" in capabilities["safe_commands"]
-    assert fetched["context_id"] == captured["context_id"]
-    assert serialized["result"]["target"]["identity"] == {
-        "library": "demo_lib",
-        "cell": "amp",
-        "view": "schematic",
-    }
-    assert serialized["result"]["selection"]["items"] == []
-    assert dropped["dropped"] is True
-
-
-def test_context_command_rejects_handle_from_another_session(monkeypatch) -> None:
-    server = load_server(monkeypatch)
-    runtime = server._Runtime.__new__(server._Runtime)
-    runtime.profile = "de"
-    runtime.slot = "unit"
-    runtime.contexts = server.ContextRegistry("de", slot="unit")
-    captured = runtime.contexts.capture_design(
-        types.SimpleNamespace(
-            lib_name="demo_lib",
-            cell_name="amp",
-            view_name="schematic",
-            selected_objects=[],
-        )
-    )
-    wrong_handle = captured["context_ref"]["text"].replace(
-        "ADS_CONTEXT:v1:unit:de:", "ADS_CONTEXT:v1:other:de:"
-    )
-
-    rejected = runtime.execute("context_get", {"context": wrong_handle})
-
-    assert rejected["ok"] is False
-    assert "slot mismatch" in rejected["error"]
+    assert fetched["id"] == captured["id"]
+    assert serialized["result"]["design_or_cellview"] == "demo_lib:amp:schematic"
+    assert serialized["result"]["selection"] == []
 
 
 def test_bounded_open_workspace_never_switches_an_existing_workspace(
@@ -670,7 +256,7 @@ def test_runtime_snapshot_is_compact_and_revision_aware(monkeypatch, tmp_path: P
     runtime.profile = "de"
     runtime.slot = "snapshot"
     runtime.namespace = {"de": FakeDe(workspace)}
-    runtime.contexts = server.ContextRegistry("de", slot="snapshot")
+    runtime.contexts = server.ContextRegistry("de", slot="snapshot", contexts_directory=tmp_path)
     runtime.contexts.capture_design(
         types.SimpleNamespace(
             lib_name="demo_lib",
@@ -701,11 +287,7 @@ def test_runtime_snapshot_is_compact_and_revision_aware(monkeypatch, tmp_path: P
     }
     assert first["state"]["workspace"] == {"is_open": True, "path": str(workspace)}
     assert first["state"]["contexts"]["count"] == 1
-    assert first["state"]["contexts"]["latest"]["target"]["identity"] == {
-        "library": "demo_lib",
-        "cell": "amp",
-        "view": "schematic",
-    }
+    assert first["state"]["contexts"]["latest"]["design_or_cellview"] == "demo_lib:amp:schematic"
     assert "windows" not in first["state"]["ui"]
     assert len(json.dumps(first, ensure_ascii=False).encode("utf-8")) < 16 * 1024
     assert first["capability_states"]["runtime_snapshot"]["available"] is True
@@ -748,8 +330,10 @@ def test_capability_descriptors_explain_runtime_and_authorization_state(
     }
     assert descriptors["open_workspace"]["state"]["reason"] == "profile_not_supported"
     assert "eval" not in descriptors and "exec" not in descriptors and "ael_call" not in descriptors
-    assert descriptors["native.execute"]["state"]["available"] is True
-    assert descriptors["native.execute"]["state"]["authorization"] == "checked_at_execution"
+    assert "native.execute" not in descriptors
+    assert "design.live_patch" not in descriptors
+    assert descriptors["eda.inspect"]["state"]["available"] is True
+    assert descriptors["eda.live_patch"]["state"]["available"] is True
 
 
 def test_dialog_snapshot_and_action_use_exact_fingerprint_and_button_id(

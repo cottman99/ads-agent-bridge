@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import contextlib
 import copy
@@ -14,6 +15,7 @@ import re
 import secrets
 import socket
 import sys
+import textwrap
 import threading
 import time
 import traceback
@@ -29,25 +31,25 @@ from typing import Any
 try:
     from .execution_kernel.admission import assert_admission
     from .execution_kernel.errors import ExecutionError, error_facts
-    from .execution_kernel.native_program import validate_native_program
     from .execution_kernel.python_execution import BoundedTextIO, execute_python
 except ImportError:
     from eda_bridge_runtime.admission import assert_admission
     from eda_bridge_runtime.errors import ExecutionError, error_facts
-    from eda_bridge_runtime.native_program import validate_native_program
     from eda_bridge_runtime.python_execution import BoundedTextIO, execute_python
 
 try:
     from .context import (
         ContextRegistry,
-        RemoteStagingQueue,
+        _dds_path,
         compute_cellview_fingerprint,
+        parse_ads_version,
     )
 except ImportError:
     from context import (
         ContextRegistry,
-        RemoteStagingQueue,
+        _dds_path,
         compute_cellview_fingerprint,
+        parse_ads_version,
     )
 
 try:
@@ -138,6 +140,29 @@ def _safe_repr(value: Any) -> str:
         return f"<{type(value).__name__}>"
 
 
+def _normalize_program_source(code: str, *, entrypoint: str = "run") -> str:
+    """Allow either ``def run(api, context): ...`` or a concise snippet setting ``result``."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    has_entry = any(
+        isinstance(node, ast.FunctionDef) and node.name == entrypoint for node in tree.body
+    )
+    if has_entry:
+        return code
+    indented = textwrap.indent(code, "    ")
+    return (
+        f"def {entrypoint}(api, context):\n"
+        f"    ctx = context\n"
+        f"    result = None\n"
+        f"{indented}\n"
+        f"    if isinstance(result, dict):\n"
+        f"        return result\n"
+        f"    return {{'value': result}}\n"
+    )
+
+
 @dataclass
 class _Task:
     callback: Callable[[], dict[str, Any]]
@@ -207,9 +232,7 @@ class _Runtime:
         self.profile = profile
         self.slot = slot
         self.contexts = ContextRegistry(profile, slot=slot)
-        self.staging = RemoteStagingQueue(eda="ads")
-        self._live_patch_journal: dict[str, dict[str, Any]] = {}
-        self._vnext_patch_journal: dict[str, dict[str, Any]] = {}
+        self._patch_journal: dict[str, dict[str, Any]] = {}
         self._shutdown_state: dict[str, Any] = {"state": "idle"}
         self._dialog_action_state: dict[str, Any] = {"state": "idle"}
         self.namespace: dict[str, Any] = {"__builtins__": __builtins__, "Path": Path}
@@ -239,22 +262,20 @@ class _Runtime:
             pass
 
     def execute(self, command: str, args: dict[str, Any]) -> dict[str, Any]:
-        limit = int((args.get("plan") or {}).get("limits", {}).get("max_output_bytes", 1048576))
+        limit = int(args.get("max_output_bytes") or 1048576)
         out, err = BoundedTextIO(limit), BoundedTextIO(limit)
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 result = self._dispatch(command, args)
             max_depth = (
                 10
-                if command.startswith(("context_", "vnext_"))
-                or command in {"capabilities", "runtime_snapshot"}
+                if command.startswith(("context_", "eda."))
+                or command in {"capabilities", "runtime_snapshot", "session_info"}
                 else 3
             )
             return {
                 "ok": True,
-                "result": result
-                if command == "native.execute"
-                else _jsonable(result, max_depth=max_depth),
+                "result": _jsonable(result, max_depth=max_depth),
                 "stdout": out.getvalue(),
                 "stderr": err.getvalue(),
                 "error": None,
@@ -268,9 +289,9 @@ class _Runtime:
             }
 
     def _dispatch(self, command: str, args: dict[str, Any]) -> Any:
-        if command in commands_by_safety("bounded") or command == "native.execute":
-            assert_admission(args.get("admission") or {})
-            _required_text(args, "purpose")
+        admission = args.get("admission")
+        if admission:
+            assert_admission(admission)
         if command == "ping":
             return {
                 "status": "ok",
@@ -284,6 +305,8 @@ class _Runtime:
             return self._status()
         if command == "runtime_snapshot":
             return self._runtime_snapshot(args)
+        if command == "session_info":
+            return self._session_info()
         if command == "context_capabilities":
             return self.contexts.capabilities()
         if command == "context_list":
@@ -300,11 +323,7 @@ class _Runtime:
                     "The selected DE session has no open workspace",
                 )
             return self.contexts.capture_workspace(de.active_workspace().path)
-        if command == "context_refresh":
-            return self.contexts.refresh(_required_text(args, "context"))
         if command == "context_capture_dds_file":
-            from .context import _dds_path
-
             path = _required_text(args, "path")
             dds = self.namespace.get("dds")
             if self.profile != "dds" or dds is None:
@@ -315,9 +334,6 @@ class _Runtime:
                     "target_changed", "The exact DDS file is not open in this session"
                 )
             return self.contexts.capture_dds(matches[0])
-        if command == "context_drop":
-            context = _required_text(args, "context")
-            return {"context": context, "dropped": self.contexts.drop(context)}
         if command == "dialog_snapshot":
             return self._dialog_snapshot(bool(args.get("include_image")))
         if command == "dialog_action":
@@ -328,31 +344,17 @@ class _Runtime:
             return self._ael_workspace_path()
         if command == "open_workspace":
             return self._open_workspace(args)
-        if command == "design.live_patch":
-            return self._design_live_patch(args)
-        if command == "design.live_finalize":
-            return self._design_live_finalize(args)
         if command == "safe_shutdown":
             return self._safe_shutdown()
-        if command == "native.execute":
-            return self._native_execute(args)
-        if command == "vnext_context":
-            return self._vnext_context(args)
-        if command == "vnext_staging_snapshot":
-            return self.staging.snapshot()
-        if command == "vnext_staging_upsert":
-            return self.staging.upsert_group(args)
-        if command == "vnext_staging_dispatch":
-            return self.staging.dispatch(global_note=args.get("global_note"))
-        if command == "vnext_staging_clear":
-            return self.staging.clear()
-        if command == "vnext_live_run":
-            return self._vnext_live_run(args)
-        if command == "vnext_live_rollback":
-            return self._vnext_live_rollback(args)
+        if command == "eda.inspect":
+            return self._eda_live_run({**args, "mode": "inspect"})
+        if command == "eda.live_patch":
+            return self._eda_live_run({**args, "mode": "live_patch"})
+        if command == "eda.rollback":
+            return self._eda_live_rollback(args)
         raise ValueError(f"Unsupported command: {command}")
 
-    def _vnext_active_design_info(self) -> tuple[Any | None, str | None, str | None]:
+    def _active_design_info(self) -> tuple[Any | None, str | None, str | None]:
         de = self.namespace.get("de")
         de_app = self.namespace.get("de_app")
         workspace = None
@@ -378,10 +380,10 @@ class _Runtime:
             )
         return design, workspace, cellview
 
-    def _vnext_open_designs_map(self, extra_cellviews: list[str] | None = None) -> dict[str, Any]:
-        """Collect {cellview: design} across open GUI windows and read-only cellviews without switching focus."""
+    def _open_designs_map(self, extra_cellviews: list[str] | None = None) -> dict[str, Any]:
+        """Collect ``{cellview: design}`` across open GUI windows and optional read-only views."""
         designs: dict[str, Any] = {}
-        active_design, _, active_cv = self._vnext_active_design_info()
+        active_design, _, active_cv = self._active_design_info()
         if active_design is not None and active_cv:
             designs[active_cv] = active_design
         de_app = self.namespace.get("de_app")
@@ -425,69 +427,57 @@ class _Runtime:
                         continue
         return designs
 
-    def _vnext_context(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
-        dismissed = (args or {}).get("dismissed_origin_ids") or []
-        if isinstance(dismissed, list) and dismissed:
-            if hasattr(self.staging, "delete_groups"):
-                self.staging.delete_groups([str(gid) for gid in dismissed if gid])
-            else:
-                for gid in dismissed:
-                    if gid:
-                        self.staging.delete_group(str(gid))
-        design, workspace, cellview = self._vnext_active_design_info()
-        snap = self.staging.snapshot()
-        staged_cvs = [
-            str(g.get("cellview") or "").strip()
-            for g in (snap.get("groups") or [])
-            if (g.get("eda") or "ads") == "ads" and g.get("cellview")
-        ]
-        designs_map = self._vnext_open_designs_map(staged_cvs)
+    def _session_info(self) -> dict[str, Any]:
+        design, workspace, cellview = self._active_design_info()
+        designs_map = self._open_designs_map()
         fingerprints: dict[str, str] = {}
-        active_session: dict[str, Any] = {
-            "profile": self.profile,
-            "slot": self.slot,
-            "pid": os.getpid(),
-            "display": os.environ.get("DISPLAY"),
-            "workspace": workspace,
-            "cellview": cellview,
-            "open_cellviews": sorted(designs_map.keys()),
-        }
+        active_fp = None
         for cv, d in designs_map.items():
             try:
                 fp = compute_cellview_fingerprint(d)
                 fingerprints[f"{workspace or ''}|{cv}"] = fp
                 if cv == cellview:
-                    active_session["cellview_fingerprint"] = fp
+                    active_fp = fp
             except Exception:
                 continue
         if design is not None and cellview and f"{workspace or ''}|{cellview}" not in fingerprints:
-            fp = compute_cellview_fingerprint(design)
-            fingerprints[f"{workspace or ''}|{cellview}"] = fp
-            active_session["cellview_fingerprint"] = fp
+            with contextlib.suppress(Exception):
+                active_fp = compute_cellview_fingerprint(design)
+                fingerprints[f"{workspace or ''}|{cellview}"] = active_fp
         return {
-            "version": os.environ.get("HPEESOF_DIR", ""),
-            "active_session": active_session,
+            "profile": self.profile,
+            "slot": self.slot,
+            "pid": os.getpid(),
+            "port": self.contexts.port,
+            "display": os.environ.get("DISPLAY"),
+            "session_id": self.contexts.session_id,
+            "eda_version": parse_ads_version(),
+            "workspace": workspace,
+            "cellview": cellview,
+            "cellview_fingerprint": active_fp,
+            "open_cellviews": sorted(designs_map.keys()),
             "fingerprints": fingerprints,
-            "staged_batch": snap,
         }
 
-    def _vnext_live_run(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _eda_live_run(self, args: dict[str, Any]) -> dict[str, Any]:
         mode = str(args.get("mode") or "live_patch").strip() or "live_patch"
         if mode not in {"inspect", "live_patch"}:
-            raise ValueError(f"Unsupported ADS vnext_live_run mode: {mode!r}")
+            raise ValueError(f"Unsupported ADS live execution mode: {mode!r}")
         is_inspect = mode == "inspect"
-        code = _required_text(args, "code")
-        summary = str(
-            args.get("summary") or ("vNext inspect" if is_inspect else "vNext live patch")
-        )[:240]
-        patch_id = str(args.get("patch_id") or f"vnext-{int(time.time() * 1000)}")[:80]
+        raw_code = _required_text(args, "code")
+        code = _normalize_program_source(raw_code, entrypoint="run")
+        patch_id = str(args.get("patch_id") or f"patch_{secrets.token_hex(4)}")[:80]
         validate_code = args.get("validate_code")
-        expected_cellview = str(args.get("cellview") or "").strip() or None
-        expected_workspace = str(args.get("workspace") or "").strip() or None
+        expected_cellview = (
+            str(args.get("cellview") or args.get("design_or_cellview") or "").strip() or None
+        )
+        expected_workspace = (
+            str(args.get("workspace") or args.get("workspace_or_project") or "").strip() or None
+        )
         branch_name = str(args.get("branch_name") or "").strip() or None
         extra_cellviews = list(args.get("cellviews") or [])
 
-        design, workspace, cellview = self._vnext_active_design_info()
+        design, workspace, cellview = self._active_design_info()
         if self.profile == "de":
             if expected_workspace and workspace and not _same_path(expected_workspace, workspace):
                 raise ExecutionError(
@@ -497,13 +487,7 @@ class _Runtime:
             if expected_cellview and not is_inspect:
                 design, cellview = self._resolve_live_design(expected_cellview, activate=True)
 
-        staged_batch = args.get("staged_batch") or self.staging.snapshot()
-        group_cvs = [
-            str(g.get("cellview") or "").strip()
-            for g in ((staged_batch or {}).get("groups") or [])
-            if (g.get("eda") or "ads") == "ads" and g.get("cellview")
-        ]
-        designs_map = self._vnext_open_designs_map([*extra_cellviews, *group_cvs])
+        designs_map = self._open_designs_map(extra_cellviews)
         if is_inspect and expected_cellview and expected_cellview in designs_map:
             design = designs_map[expected_cellview]
             cellview = expected_cellview
@@ -598,10 +582,7 @@ class _Runtime:
             "cellview": cellview,
             "design": design,
             "designs": designs_map,
-            "staged_batch": staged_batch,
-            "groups": list((staged_batch or {}).get("groups") or []),
             "mode": mode,
-            "summary": summary,
             "patch_id": patch_id,
         }
 
@@ -610,63 +591,61 @@ class _Runtime:
         started = time.monotonic()
 
         if not is_inspect and design is not None and tx_type is not None:
-            with tx_type(design, f"EDA vNext {patch_id}") as tx:
+            with tx_type(design, f"EDA Patch {patch_id}") as tx:
                 program_result = execute_python(program, api, context, max_output_bytes=max_out)
                 tx.commit()
             if branched_cell is not None and callable(getattr(design, "save_design", None)):
-                # Persist the newly branched cellview only (never the original user cell)
+                # Persist only the newly branched cellview (never the original user cell)
                 # so subsequent read-only inspect sees real branch data and window close won't prompt.
                 with contextlib.suppress(Exception):
                     design.save_design()
         else:
             program_result = execute_python(program, api, context, max_output_bytes=max_out)
 
-        post_fp = (
-            compute_cellview_fingerprint(design)
-            if (not is_inspect and design is not None)
-            else None
-        )
-        can_revert = bool(
-            not is_inspect
-            and design is not None
-            and callable(getattr(design, "revert_design", None))
-        )
-        if is_inspect or design is None:
+        if is_inspect:
+            return {
+                "result": program_result,
+                "workspace": workspace,
+                "cellview": cellview,
+                "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+            }
+
+        post_fp = compute_cellview_fingerprint(design) if design is not None else None
+        can_revert = bool(design is not None and callable(getattr(design, "revert_design", None)))
+        if design is None:
             rollback_mode = "none"
+            rollback_scope = "none"
+            rollback_warning = None
         elif branched_cell is not None:
             rollback_mode = "delete_branch"
+            rollback_scope = "atomic_branch"
+            rollback_warning = None
+        elif pre_modified:
+            rollback_mode = "manual_undo"
+            rollback_scope = "manual_undo"
+            rollback_warning = (
+                "Design already had unsaved edits before this patch; press Ctrl+Z once in ADS "
+                "to undo this transaction without discarding prior unsaved edits."
+            )
         elif can_revert:
             rollback_mode = "revert_unsaved"
-        else:
-            rollback_mode = "none"
-
-        if rollback_mode == "none":
-            rollback_scope = "none"
-        elif rollback_mode == "delete_branch":
-            rollback_scope = "atomic_branch"
-        elif rollback_mode == "revert_unsaved" and pre_modified:
-            rollback_scope = "to_last_disk_save"
-        else:
             rollback_scope = "patch_only"
-
-        rollback_warning = (
-            "Design already had unsaved edits before this patch; Revert reloads from the last disk save and will discard prior unsaved edits too."
-            if rollback_scope == "to_last_disk_save"
-            else None
-        )
+            rollback_warning = None
+        else:
+            rollback_mode = "manual_undo"
+            rollback_scope = "manual_undo"
+            rollback_warning = (
+                "Programmatic revert_design is unavailable; press Ctrl+Z once in ADS to undo."
+            )
 
         def _cleanup_on_failure() -> tuple[bool, str | None]:
             nonlocal design
-            if rollback_mode == "transaction":
-                with contextlib.suppress(Exception):
-                    design.undo()
-                    return True, None
-            elif rollback_mode == "revert_unsaved":
-                if pre_modified:
-                    return False, "design_had_prior_unsaved_edits"
+            if rollback_mode == "revert_unsaved":
                 with contextlib.suppress(Exception):
                     design.revert_design()
                     return True, None
+            elif rollback_mode == "manual_undo":
+                return False, "design_had_prior_unsaved_edits"
             elif rollback_mode == "delete_branch" and branched_cell is not None:
                 lib_to_del = str(getattr(design, "lib_name", "") or "")
                 designs_map.clear()
@@ -678,7 +657,10 @@ class _Runtime:
 
         validation_result = None
         if isinstance(validate_code, str) and validate_code.strip():
-            val_program = {"language": "python", "source": validate_code}
+            val_program = {
+                "language": "python",
+                "source": _normalize_program_source(validate_code, entrypoint="validate"),
+            }
             validation_result = execute_python(
                 val_program, api, context, entrypoint="validate", max_output_bytes=max_out
             )
@@ -693,13 +675,13 @@ class _Runtime:
                     evidence["cleanup_skipped_reason"] = skip_reason
                 raise ExecutionError(
                     "validation_failed",
-                    "ADS vNext live validation did not pass",
+                    "ADS live patch validation did not pass",
                     phase="validation",
                     evidence=evidence,
                 )
 
-        if not is_inspect and design is not None and rollback_mode != "none":
-            self._vnext_patch_journal[patch_id] = {
+        if design is not None and rollback_mode != "none":
+            self._patch_journal[patch_id] = {
                 "workspace": workspace,
                 "cellview": cellview,
                 "source_cellview": source_cellview,
@@ -713,7 +695,7 @@ class _Runtime:
                 "rollback_warning": rollback_warning,
             }
 
-        if not is_inspect and branched_cell is not None and design is not None:
+        if branched_cell is not None and design is not None:
             # Release non-windowed Python design handle so delete_branch rollback isn't blocked.
             if not self._find_open_windows_for_cell(
                 str(getattr(design, "lib_name", "") or ""), branched_cell
@@ -725,25 +707,25 @@ class _Runtime:
             context.clear()
 
         elapsed_ms = round((time.monotonic() - started) * 1000, 3)
-        return {
-            "state": "passed",
-            "mode": mode,
+        payload: dict[str, Any] = {
             "patch_id": patch_id,
+            "rollback_mode": rollback_mode,
+            "rollback_scope": rollback_scope,
+            "result": program_result,
             "workspace": workspace,
             "cellview": cellview,
             "pre_fingerprint": pre_fp,
             "post_fingerprint": post_fp,
-            "fingerprint_changed": False if is_inspect else (pre_fp != post_fp),
+            "fingerprint_changed": pre_fp != post_fp,
             "pre_modified": pre_modified,
-            "diff_summary": summary,
-            "rollback_mode": rollback_mode,
-            "rollback_scope": rollback_scope,
-            **({"rollback_warning": rollback_warning} if rollback_warning else {}),
-            "rollback_ready": rollback_mode != "none",
-            "program_result": program_result,
             "validation_result": validation_result,
             "elapsed_ms": elapsed_ms,
         }
+        if rollback_warning:
+            payload["rollback_warning"] = rollback_warning
+        if branched_cell:
+            payload["branch_name"] = branched_cell
+        return payload
 
     def _find_open_windows_for_cell(self, lib_name: str, cell_name: str) -> list[tuple[Any, Any]]:
         de_app = self.namespace.get("de_app")
@@ -875,18 +857,34 @@ class _Runtime:
             )
         return False
 
-    def _vnext_live_rollback(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _eda_live_rollback(self, args: dict[str, Any]) -> dict[str, Any]:
         if self.profile != "de":
-            raise RuntimeError("vnext_live_rollback requires the ADS DE profile")
+            raise RuntimeError("eda.rollback requires the ADS DE profile")
         patch_id = _required_text(args, "patch_id")
-        record = self._vnext_patch_journal.get(patch_id)
+        record = self._patch_journal.get(patch_id)
         if record is None:
-            raise RuntimeError(f"ADS vNext live patch {patch_id!r} is not available for rollback")
+            raise RuntimeError(f"ADS live patch {patch_id!r} is not available for rollback")
         expected_cv = record.get("cellview")
         mode = record["rollback_mode"]
         started = time.monotonic()
         after_fp = None
         restored = False
+
+        if mode == "manual_undo":
+            detail = (
+                record.get("rollback_warning")
+                or "Press Ctrl+Z once in ADS to undo this transaction safely."
+            )
+            return {
+                "patch_id": patch_id,
+                "rolled_back": False,
+                "rollback_mode": "manual_undo",
+                "detail": detail,
+                "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
+                "fingerprint_restored": False,
+                "pre_fingerprint": record.get("pre_fingerprint"),
+                "after_fingerprint": None,
+            }
 
         if mode == "delete_branch":
             branch_cell = str(record.get("branch_cell") or "").strip()
@@ -898,11 +896,12 @@ class _Runtime:
             )
             gc.collect()
             restored = self._delete_ads_branch_cell(lib_name, branch_cell)
-        else:
+            detail = f"Deleted branch cell {branch_cell}."
+        elif mode == "revert_unsaved":
             if expected_cv:
                 design, _ = self._resolve_live_design(expected_cv, activate=True)
             else:
-                design, _, _ = self._vnext_active_design_info()
+                design, _, _ = self._active_design_info()
                 if design is None:
                     raise RuntimeError("No active ADS design available for rollback")
 
@@ -911,156 +910,24 @@ class _Runtime:
                 raise RuntimeError(
                     "ADS live rollback refused because the design changed after the patch"
                 )
+            design.revert_design()
+            after_fp = compute_cellview_fingerprint(design)
+            restored = bool(record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"])
+            detail = "Reverted unsaved design changes to pre-patch state."
+        else:
+            raise RuntimeError(f"Unsupported rollback mode: {mode}")
 
-            if mode == "transaction":
-                design.undo()
-                after_fp = compute_cellview_fingerprint(design)
-                restored = bool(
-                    record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"]
-                )
-            elif mode == "revert_unsaved":
-                design.revert_design()
-                after_fp = compute_cellview_fingerprint(design)
-                restored = bool(
-                    record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"]
-                )
-            else:
-                raise RuntimeError(f"Unsupported rollback mode: {mode}")
         elapsed_ms = round((time.monotonic() - started) * 1000, 3)
-
-        del self._vnext_patch_journal[patch_id]
+        del self._patch_journal[patch_id]
         return {
-            "rolled_back": True,
             "patch_id": patch_id,
+            "rolled_back": True,
             "rollback_mode": mode,
+            "detail": detail,
             "elapsed_ms": elapsed_ms,
             "fingerprint_restored": restored,
             "pre_fingerprint": record.get("pre_fingerprint"),
             "after_fingerprint": after_fp,
-        }
-
-    def _native_execute(self, args: dict[str, Any]) -> dict[str, Any]:
-        plan = validate_native_program(args.get("plan"))
-        scope = plan["scope"]
-        selectors = scope["selectors"]
-        if plan["mode"] != "live" or plan["runtime"] != f"ads.python.{self.profile}":
-            raise ExecutionError(
-                "runtime_unsupported",
-                "The selected ADS session does not implement this runtime and mode",
-            )
-        if scope["resource_kind"] != "ads-workspace" or len(scope["read_paths"]) != 1:
-            raise ValueError("Live ADS execution requires one exact workspace")
-        if plan["transaction"]["strategy"] != "none":
-            raise ExecutionError(
-                "runtime_unsupported",
-                "General live ADS programs use explicit validation and native save semantics",
-            )
-        captured = self.contexts.get(_required_text(args, "context"))
-        if int(captured.get("freshness", {}).get("generation", 0)) != int(
-            args.get("generation", 0)
-        ):
-            raise ExecutionError(
-                "target_changed",
-                "The captured ADS context has changed; capture it again",
-            )
-        identity = captured.get("target", {}).get("identity", {})
-        source = str(Path(scope["read_paths"][0]).expanduser().resolve())
-        workspace = identity.get("workspace_path") or identity.get("workspace")
-        if self.profile == "dds":
-            from .context import _dds_path
-
-            dds_path = identity.get("path")
-            opened = self.namespace["dds"].get_dds_files()
-            if not dds_path or not any(_same_path(_dds_path(item), dds_path) for item in opened):
-                raise ExecutionError("target_changed", "The captured DDS file is no longer open")
-            try:
-                Path(dds_path).resolve().relative_to(Path(source))
-                workspace = source
-            except ValueError:
-                raise ExecutionError(
-                    "target_changed",
-                    "Captured DDS file is outside the selected workspace",
-                ) from None
-        if not workspace or not _same_path(workspace, source):
-            raise ExecutionError(
-                "target_changed", "Program workspace differs from the captured target"
-            )
-        if not _same_path(_required_text(args, "install_root"), os.environ.get("HPEESOF_DIR", "")):
-            raise ExecutionError(
-                "version_mismatch", "Captured session uses a different ADS installation"
-            )
-        de = self.namespace.get("de")
-        if self.profile == "de":
-            if (
-                de is None
-                or not de.workspace_is_open()
-                or not _same_path(de.active_workspace().path, source)
-            ):
-                raise ExecutionError("target_changed", "The selected workspace is no longer open")
-            parts = [identity.get(name) for name in ("library", "cell", "view")]
-            if all(parts):
-                self._resolve_live_design(":".join(parts), activate=False)
-        if selectors.get("profile") != self.profile:
-            raise ValueError("The selected profile does not match this session")
-        if plan["effect"] == "mutate" and (
-            len(scope["write_paths"]) != 1 or not _same_path(scope["write_paths"][0], source)
-        ):
-            raise ValueError("Live write scope must be exactly the captured workspace")
-        if scope["artifacts"]:
-            raise ValueError("Live artifacts must be written through an explicit artifact workflow")
-        api = SimpleNamespace(
-            **{
-                key: value
-                for key, value in self.namespace.items()
-                if key in {"de", "dds", "ael", "de_app"}
-            }
-        )
-        if de is not None and self.profile == "de":
-            from keysight.ads.de import db_uu
-
-            api.db = db_uu
-        context = {
-            **selectors,
-            "workspace": source,
-            "dds_path": identity.get("path"),
-            "target": captured["target"],
-            "mode": "live",
-            "effect": plan["effect"],
-        }
-        assert_admission(args["admission"])
-        result = execute_python(
-            plan["program"],
-            api,
-            context,
-            max_output_bytes=plan["limits"]["max_output_bytes"],
-        )
-        validation = None
-        if plan["validation"]["program"] is not None:
-            validation = execute_python(
-                plan["validation"]["program"],
-                api,
-                context,
-                entrypoint="validate",
-                max_output_bytes=plan["limits"]["max_output_bytes"],
-            )
-            if validation.get("status") != "passed":
-                raise ExecutionError(
-                    "validation_failed",
-                    "Live ADS readback failed",
-                    phase="validation",
-                    evidence={"program_result": result, "validation": validation},
-                )
-        return {
-            "status": "passed",
-            "program_id": plan["program_id"],
-            "runtime": plan["runtime"],
-            "mode": "live",
-            "effect": plan["effect"],
-            "execution": "completed",
-            "validation": "passed" if validation else "not_requested",
-            "program_result": result,
-            "validation_result": validation,
-            "fresh_reopen": False,
         }
 
     def _capabilities(self, status: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1215,338 +1082,6 @@ class _Runtime:
             )
         return design, actual_design
 
-    def _design_live_patch(self, args: dict[str, Any]) -> dict[str, Any]:
-        """Apply one bounded patch to the design in the current GUI window."""
-
-        if self.profile != "de":
-            raise RuntimeError("design.live_patch requires the ADS DE profile")
-        de = self.namespace.get("de")
-        if de is None:
-            raise RuntimeError("ADS DE Python API is required")
-        expected_design = _required_text(args, "design")
-        design, actual_design = self._resolve_live_design(
-            expected_design,
-            activate=bool(args.get("activate", False)),
-        )
-        operations = args.get("operations")
-        if not isinstance(operations, list) or not operations or len(operations) > 32:
-            raise ValueError("design.live_patch requires 1..32 typed operations")
-
-        normalized: list[dict[str, Any]] = []
-        for index, operation in enumerate(operations):
-            if not isinstance(operation, dict):
-                raise TypeError(f"design.live_patch operation {index} must be an object")
-            kind = _required_text(operation, "op")
-            if kind == "set_instance_parameter":
-                normalized.append(
-                    {
-                        "op": kind,
-                        "instance": _required_text(operation, "instance"),
-                        "parameter": _required_text(operation, "parameter"),
-                        "expected_before": _required_text(operation, "expected_before"),
-                        "value": _required_text(operation, "value"),
-                    }
-                )
-                continue
-            if kind == "add_instance":
-                item = operation.get("item")
-                at = operation.get("at")
-                parameters = operation.get("parameters") or {}
-                if (
-                    not isinstance(item, list)
-                    or len(item) != 3
-                    or not all(isinstance(value, str) and value for value in item)
-                ):
-                    raise ValueError(f"design.live_patch operation {index} item is invalid")
-                if (
-                    not isinstance(at, list)
-                    or len(at) != 2
-                    or not all(
-                        isinstance(value, int | float) and not isinstance(value, bool)
-                        for value in at
-                    )
-                ):
-                    raise ValueError(f"design.live_patch operation {index} at is invalid")
-                if not isinstance(parameters, dict) or any(
-                    not isinstance(name, str) or not name or not isinstance(value, str)
-                    for name, value in parameters.items()
-                ):
-                    raise ValueError(f"design.live_patch operation {index} parameters are invalid")
-                entry = {
-                    "op": kind,
-                    "name": _required_text(operation, "name"),
-                    "item": list(item),
-                    "at": list(at),
-                    "parameters": dict(parameters),
-                }
-                if "angle" in operation:
-                    angle = operation["angle"]
-                    if not isinstance(angle, int | float) or isinstance(angle, bool):
-                        raise ValueError(f"design.live_patch operation {index} angle is invalid")
-                    entry["angle"] = angle
-                normalized.append(entry)
-                continue
-            if kind == "add_wire":
-                points = operation.get("points")
-                if (
-                    not isinstance(points, list)
-                    or len(points) < 2
-                    or any(
-                        not isinstance(point, list)
-                        or len(point) != 2
-                        or any(
-                            not isinstance(value, int | float) or isinstance(value, bool)
-                            for value in point
-                        )
-                        for point in points
-                    )
-                ):
-                    raise ValueError(f"design.live_patch operation {index} points are invalid")
-                entry = {"op": kind, "points": [list(point) for point in points]}
-                if operation.get("label") is not None:
-                    entry["label"] = _required_text(operation, "label")
-                normalized.append(entry)
-                continue
-            raise ValueError(f"unsupported ADS live design operation: {kind}")
-
-        patch_id = str(args.get("patch_id") or "live-patch")[:80]
-        prior_patch = self._live_patch_journal.get(patch_id)
-        if prior_patch is not None:
-            if prior_patch["design"] != actual_design:
-                raise RuntimeError("ADS live patch id belongs to another design")
-            return {**prior_patch["result"], "status": "preserved"}
-
-        resolved: list[tuple[dict[str, Any], Any | None]] = []
-        for operation in normalized:
-            if operation["op"] == "add_instance":
-                try:
-                    design.instances[operation["name"]]
-                except Exception:
-                    resolved.append((operation, None))
-                    continue
-                raise RuntimeError(
-                    f"ADS live patch precondition failed: instance {operation['name']} already exists"
-                )
-            if operation["op"] == "add_wire":
-                resolved.append((operation, None))
-                continue
-            try:
-                instance = design.instances[operation["instance"]]
-                parameter = instance.parameters[operation["parameter"]]
-            except Exception as exc:
-                raise RuntimeError(
-                    f"ADS object not found: {operation['instance']}.{operation['parameter']}"
-                ) from exc
-            before = str(parameter.value)
-            if before != operation["expected_before"]:
-                raise RuntimeError(
-                    "ADS live patch precondition failed for "
-                    f"{operation['instance']}.{operation['parameter']}: "
-                    f"expected {operation['expected_before']}, got {before}"
-                )
-            resolved.append((operation, parameter))
-
-        transaction_type = getattr(getattr(de, "db", None), "Transaction", None)
-        if transaction_type is None:
-            raise RuntimeError("ADS design transaction API is unavailable")
-        inverse: list[dict[str, Any]] = []
-        readback: list[dict[str, Any]] = []
-        with transaction_type(design, f"EDA Bridge {patch_id}") as transaction:
-            for operation, target in resolved:
-                if operation["op"] == "set_instance_parameter":
-                    target.value = operation["value"]
-                    inverse.append(
-                        {
-                            "op": "restore_parameter",
-                            "target": target,
-                            "instance": operation["instance"],
-                            "parameter": operation["parameter"],
-                            "expected_current": operation["value"],
-                            "value": operation["expected_before"],
-                        }
-                    )
-                    continue
-                if operation["op"] == "add_instance":
-                    kwargs = {"name": operation["name"]}
-                    if "angle" in operation:
-                        kwargs["angle"] = operation["angle"]
-                    instance = design.add_instance(
-                        tuple(operation["item"]), tuple(operation["at"]), **kwargs
-                    )
-                    for name, value in operation["parameters"].items():
-                        instance.parameters[name].value = value
-                    inverse.append(
-                        {
-                            "op": "delete_created_object",
-                            "target": instance,
-                            "kind": "instance",
-                            "name": operation["name"],
-                        }
-                    )
-                    continue
-                wire = design.add_wire([tuple(point) for point in operation["points"]])
-                if operation.get("label"):
-                    wire.add_wire_label(operation["label"])
-                inverse.append(
-                    {
-                        "op": "delete_created_object",
-                        "target": wire,
-                        "kind": "wire",
-                        "name": operation.get("label") or f"wire-{len(inverse) + 1}",
-                    }
-                )
-            transaction.commit()
-
-        try:
-            for operation, target in resolved:
-                if operation["op"] == "set_instance_parameter":
-                    actual = str(target.value)
-                    if actual != operation["value"]:
-                        raise RuntimeError(
-                            "ADS live patch readback failed for "
-                            f"{operation['instance']}.{operation['parameter']}"
-                        )
-                    readback.append(
-                        {
-                            "instance": operation["instance"],
-                            "parameter": operation["parameter"],
-                            "before": operation["expected_before"],
-                            "actual": actual,
-                        }
-                    )
-                elif operation["op"] == "add_instance":
-                    created = design.instances[operation["name"]]
-                    actual_parameters = {
-                        name: str(created.parameters[name].value)
-                        for name in operation["parameters"]
-                    }
-                    if actual_parameters != operation["parameters"]:
-                        raise RuntimeError(
-                            f"ADS live patch readback failed for instance {operation['name']}"
-                        )
-                    readback.append(
-                        {
-                            "op": operation["op"],
-                            "name": operation["name"],
-                            "parameters": actual_parameters,
-                        }
-                    )
-                else:
-                    readback.append(
-                        {
-                            "op": operation["op"],
-                            "point_count": len(operation["points"]),
-                            "label": operation.get("label"),
-                        }
-                    )
-        except Exception:
-            self._rollback_live_inverse(
-                design,
-                inverse,
-                transaction_type,
-                f"EDA Bridge failed readback {patch_id}",
-            )
-            raise
-        result = {
-            "status": "passed",
-            "design": actual_design,
-            "patch_id": patch_id,
-            "readback": readback,
-            "reversible": True,
-        }
-        self._live_patch_journal[patch_id] = {
-            "design": actual_design,
-            "inverse": inverse,
-            "result": result,
-        }
-        return result
-
-    @staticmethod
-    def _rollback_live_inverse(
-        design: Any,
-        inverse: list[dict[str, Any]],
-        transaction_type: Any,
-        title: str,
-    ) -> None:
-        with transaction_type(design, title) as transaction:
-            for item in reversed(inverse):
-                if item["op"] == "restore_parameter":
-                    actual = str(item["target"].value)
-                    if actual != item["expected_current"]:
-                        raise RuntimeError(
-                            "ADS live rollback refused because an edited parameter changed"
-                        )
-                    item["target"].value = item["value"]
-                    continue
-                delete_object = getattr(item["target"], "delete_object", None)
-                if not callable(delete_object):
-                    raise RuntimeError(f"ADS live rollback cannot delete created {item['kind']}")
-                delete_object()
-            transaction.commit()
-
-    def _design_live_finalize(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self.profile != "de":
-            raise RuntimeError("design.live_finalize requires the ADS DE profile")
-        expected_design = _required_text(args, "design")
-        action = _required_text(args, "action")
-        if action not in {"keep_unsaved", "save", "discard_unsaved", "rollback_patch"}:
-            raise ValueError("Unsupported ADS live finalize action")
-        design, actual_design = self._resolve_live_design(
-            expected_design,
-            activate=bool(args.get("activate", False)),
-        )
-        if action == "keep_unsaved":
-            return {"status": "passed", "design": actual_design, "action": action}
-        if action == "rollback_patch":
-            patch_id = _required_text(args, "patch_id")
-            record = self._live_patch_journal.get(patch_id)
-            if record is None or record["design"] != actual_design:
-                raise RuntimeError("ADS live patch is not available for rollback")
-            de = self.namespace.get("de")
-            transaction_type = getattr(getattr(de, "db", None), "Transaction", None)
-            if transaction_type is None:
-                raise RuntimeError("ADS design transaction API is unavailable")
-            self._rollback_live_inverse(
-                design,
-                record["inverse"],
-                transaction_type,
-                f"EDA Bridge rollback {patch_id}",
-            )
-            del self._live_patch_journal[patch_id]
-            return {
-                "status": "passed",
-                "design": actual_design,
-                "action": action,
-                "patch_id": patch_id,
-            }
-
-        decision = args.get("decision")
-        if not isinstance(decision, dict):
-            raise ValueError("save and discard_unsaved require a decision object")
-        authorization = _required_text(decision, "authorization")
-        reason = _required_text(decision, "reason")
-        if authorization not in {"user-confirmed", "agent-owned-session"}:
-            raise ValueError("decision.authorization must be user-confirmed or agent-owned-session")
-        if (
-            action == "discard_unsaved"
-            and authorization == "agent-owned-session"
-            and not os.environ.get("ADS_AGENT_MANAGED_SESSION_ID")
-        ):
-            raise PermissionError(
-                "discard_unsaved agent-owned-session policy requires a managed ADS session"
-            )
-        if action == "save":
-            design.save_design()
-        else:
-            design.revert_design()
-        self._live_patch_journal.clear()
-        return {
-            "status": "passed",
-            "design": actual_design,
-            "action": action,
-            "decision": {"authorization": authorization, "reason": reason},
-        }
-
     def _context_capture_active_design(self) -> dict[str, Any]:
         if self.profile != "de":
             raise RuntimeError("context_capture_active_design requires the ADS DE profile")
@@ -1652,20 +1187,16 @@ class _Runtime:
 
     @staticmethod
     def _compact_context(context: dict[str, Any]) -> dict[str, Any]:
-        freshness = context.get("freshness") or {}
+        selection = context.get("selection")
         return {
-            "context_id": context.get("context_id"),
-            "target": context.get("target"),
-            "selection": {
-                "count": (context.get("selection") or {}).get("count"),
-                "truncated": (context.get("selection") or {}).get("truncated"),
-            },
-            "freshness": {
-                "state": freshness.get("state"),
-                "generation": freshness.get("generation"),
-                "last_refreshed_at": freshness.get("last_refreshed_at"),
-            },
-            "context_ref": context.get("context_ref"),
+            "id": context.get("id"),
+            "uri": context.get("uri"),
+            "label": context.get("label"),
+            "markdown": context.get("markdown"),
+            "scope": context.get("scope"),
+            "design_or_cellview": context.get("design_or_cellview"),
+            "selection_count": len(selection) if isinstance(selection, list) else 0,
+            "captured_at": context.get("captured_at"),
         }
 
     def _dds_state(self, detail: str) -> dict[str, Any]:
@@ -1779,7 +1310,6 @@ class _Runtime:
         if current.get("state") in {"scheduled", "prompting", "exiting"}:
             return {"accepted": True, "shutdown": current, "bounded": True}
 
-        # Run prompting on the Qt event loop after the authenticated response is returned.
         self._set_shutdown_state("scheduled")
         QtCore.QTimer.singleShot(100, self._prompt_then_exit)
         return {
@@ -1931,7 +1461,6 @@ class _Runtime:
         }
 
     def _actuate_dialog_button(self, expected_fingerprint: str, button_id: str) -> None:
-        """Rebind a scheduled action to the still-active modal before clicking it."""
         try:
             snapshot = self._dialog_snapshot_data(False)
             if not snapshot.get("present"):
@@ -1997,14 +1526,6 @@ class _Runtime:
             )
 
     def _click_fresh_dialog_button(self, expected: dict[str, Any]) -> bool:
-        """Reacquire a Qt button after semantic inspection may replace wrappers.
-
-        Some native ADS dialogs rebuild their QDialogButtonBox controls while
-        standard-button roles are queried. The wrappers collected for the
-        fingerprint can therefore already be invalid even though the dialog is
-        unchanged. Reacquire by the fingerprinted index, then compare raw stable
-        fields without another role query before clicking.
-        """
         application = QtWidgets.QApplication.instance()
         dialog = application.activeModalWidget() if application is not None else None
         button_type = getattr(QtWidgets, "QAbstractButton", None)
@@ -2024,9 +1545,6 @@ class _Runtime:
             return False
         if not self._widget_bool(target, "isVisible") or not self._widget_bool(target, "isEnabled"):
             return False
-        # Keep the dialog and the full fresh wrapper list alive until click()
-        # returns. Native ADS dialogs can invalidate a child wrapper when those
-        # owning Python references leave scope, even while the C++ dialog remains.
         target.click()
         return True
 
@@ -2325,13 +1843,10 @@ class BridgeServer:
     def contexts(self) -> ContextRegistry:
         return self._runtime.contexts
 
-    @property
-    def staging(self) -> RemoteStagingQueue:
-        return self._runtime.staging
-
     def start(self) -> None:
         self._dispatcher.start()
         self._socket, self._port = self._bind()
+        self._runtime.contexts.set_port(self._port)
         self._started_at = datetime.now(timezone.utc).isoformat()
         self._write_session()
         self._thread = threading.Thread(target=self._serve, name="ads-agent-bridge", daemon=True)
@@ -2394,9 +1909,7 @@ class BridgeServer:
                     args = request.get("args", {})
                     if not isinstance(args, dict):
                         raise ValueError("args must be an object")
-                    timeout = float(
-                        (args.get("plan") or {}).get("limits", {}).get("timeout_seconds", 60)
-                    )
+                    timeout = float(args.get("timeout_seconds") or 60)
                     response = self._dispatcher.call(
                         lambda: self._runtime.execute(command, args), timeout=timeout
                     )
@@ -2418,7 +1931,8 @@ class BridgeServer:
             "profile": self.profile,
             "display": os.environ.get("DISPLAY"),
             "started_at": self._started_at,
-            "ads_version": os.environ.get("HPEESOF_DIR", ""),
+            "ads_version": parse_ads_version(),
+            "hpeesof_dir": os.environ.get("HPEESOF_DIR", ""),
             "managed_session_id": os.environ.get("ADS_AGENT_MANAGED_SESSION_ID"),
         }
         temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
