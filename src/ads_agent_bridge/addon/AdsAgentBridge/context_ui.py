@@ -36,6 +36,7 @@ except ImportError:
             f"{urllib.parse.quote(eff_server, safe='')}/{urllib.parse.quote(uri, safe='')})"
         )
 
+
 try:
     from PySide6 import QtWidgets
 except ImportError:
@@ -145,11 +146,7 @@ class ContextUi:
     def _copy(self, context_ref: dict[str, Any]) -> dict[str, Any]:
         cid = str(context_ref.get("id") or "")
         label = str(context_ref.get("label") or "")
-        copy_text = (
-            format_copy_link(cid, label)
-            if cid and label
-            else str(context_ref["markdown"])
-        )
+        copy_text = format_copy_link(cid, label) if cid and label else str(context_ref["markdown"])
         self._copy_to_clipboard(copy_text)
         print(f"ADS Agent context copied: {copy_text}")
         return context_ref

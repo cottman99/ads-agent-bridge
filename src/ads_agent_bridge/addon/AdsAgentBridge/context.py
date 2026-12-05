@@ -116,8 +116,12 @@ def format_copy_link(
     cid = str(context_id or "").strip().lower()
     if not CONTEXT_ID_RE.fullmatch(cid):
         raise ValueError(f"invalid context id: {context_id!r}")
-    clean_label = str(label or "ADS").replace("]", ")").replace("\r", " ").replace("\n", " ").strip()
-    eff_fmt = (fmt or os.environ.get("EDA_COPY_LINK_FORMAT") or DEFAULT_COPY_LINK_FORMAT).strip().lower()
+    clean_label = (
+        str(label or "ADS").replace("]", ")").replace("\r", " ").replace("\n", " ").strip()
+    )
+    eff_fmt = (
+        (fmt or os.environ.get("EDA_COPY_LINK_FORMAT") or DEFAULT_COPY_LINK_FORMAT).strip().lower()
+    )
     if eff_fmt not in VALID_COPY_LINK_FORMATS:
         eff_fmt = DEFAULT_COPY_LINK_FORMAT
     eff_server = (
