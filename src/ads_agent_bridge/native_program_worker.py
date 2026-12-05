@@ -12,6 +12,16 @@ from eda_bridge_runtime.admission import assert_admission
 from eda_bridge_runtime.errors import error_facts
 from eda_bridge_runtime.python_execution import execute_python
 
+try:
+    from .helpers import AdsCopySolveHelpers
+except ImportError:  # Executed directly by ADS Python as a standalone file path.
+    import sys as _sys
+
+    _worker_dir = str(Path(__file__).resolve().parent)
+    if _worker_dir not in _sys.path:
+        _sys.path.insert(0, _worker_dir)
+    from helpers import AdsCopySolveHelpers
+
 
 def execute(invocation: dict) -> dict:
     de = None
@@ -25,10 +35,14 @@ def execute(invocation: dict) -> dict:
             from keysight.ads import dds
 
             api.dds = dds
+        ctx = dict(invocation["context"])
+        helpers = AdsCopySolveHelpers(api, ctx, progress_file=ctx.get("progress_file"))
+        ctx["helpers"] = helpers
+        ctx["emit_progress"] = helpers.emit_progress
         result = execute_python(
             invocation["program"],
             api,
-            invocation["context"],
+            ctx,
             entrypoint=invocation["entrypoint"],
             max_output_bytes=invocation["max_output_bytes"],
         )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 
 try:
     from PySide6 import QtWidgets
@@ -15,10 +16,12 @@ except ImportError:
 
 MENU_NAME = "ADS Context"
 ACTION_NAME = "Copy ADS Context"
+ANNOTATE_ACTION_NAME = "Annotate Selection (EDA Agent)"
 DE_POPUP_CALLBACK = "AdsAgentBridge.Context.DesignPopup"
 DE_MAIN_POPUP_CALLBACK = "AdsAgentBridge.Context.WorkspacePopup"
 QT_MENU_OBJECT_NAME = "AdsAgentBridge.Context.Menu"
 QT_ACTION_OBJECT_NAME = "AdsAgentBridge.Context.Action"
+QT_ANNOTATE_OBJECT_NAME = "AdsAgentBridge.Context.Annotate"
 
 
 def _safe_call(value, name, *args):
@@ -31,9 +34,10 @@ def _safe_call(value, name, *args):
 class ContextUi:
     """Own callback registrations and menu objects for one ADS profile."""
 
-    def __init__(self, profile, registry):
+    def __init__(self, profile, registry, staging=None):
         self.profile = profile
         self.registry = registry
+        self.staging = staging
         self._de_app = None
         self._de_module = None
         self._de_app_module = None
@@ -92,6 +96,14 @@ class ContextUi:
 
         return wrapped
 
+    def _copy_text(self, text: str) -> None:
+        application = QtWidgets.QApplication.instance()
+        if application is None:
+            return
+        clipboard = application.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+
     def _copy(self, envelope):
         text = envelope.get("eda_context_ref", envelope["context_ref"])["text"]
         application = QtWidgets.QApplication.instance()
@@ -143,6 +155,62 @@ class ContextUi:
         self._de_menus = []
         self._de_app = None
 
+    def _format_selection_handle(self, g: dict, *, include_note: bool = False) -> str:
+        ref_id = str(g.get("ref_id") or g.get("label") or "S1").strip()
+        cv = str(g.get("cellview") or "ads").strip()
+        if cv.count(":") >= 2:
+            _lib, cell, view = cv.split(":", 2)
+            short_cv = f"{cell}:{view}" if cell or view else cv
+        else:
+            short_cv = cv
+        sel = g.get("selection") or []
+        sel_part = ""
+        if len(sel) > 3:
+            sel_part = f"{len(sel)}objs"
+        elif sel:
+            names = [
+                str(s.get("id") or s.get("name") or s.get("type") or "").strip() for s in sel[:3]
+            ]
+            sel_part = ",".join(n for n in names if n)
+        target = f"{short_cv}/{sel_part}" if sel_part else short_cv
+        if len(target) > 56:
+            target = target[:55] + "…"
+        handle = f"[@eda:{ref_id} {target}]"
+        if include_note:
+            note = str(g.get("note") or "").strip()
+            if note:
+                return f"{handle} {note}"
+        return handle
+
+    def _format_batch_clipboard(self, snap: dict, *, intent: str = "batch") -> str:
+        groups = snap.get("groups") or []
+        if not groups:
+            return ""
+        if intent == "single":
+            last = groups[-1]
+            return self._format_selection_handle(last, include_note=bool(last.get("note")))
+        lines = [self._format_selection_handle(g, include_note=True) for g in groups]
+        refs = [
+            str(g.get("ref_id") or g.get("label") or "").strip()
+            for g in groups
+            if g.get("ref_id") or g.get("label")
+        ]
+        lines.append(
+            f"(Use eda.context(refs={json.dumps(refs)}) to resolve exact geometry & fingerprints.)"
+        )
+        return "\n".join(lines)
+
+    def _dispatch_current_batch(self) -> None:
+        if self.staging is None or self.staging.count() <= 0:
+            return
+        snap = self.staging.dispatch(copy_intent="batch")
+        clip_text = self._format_batch_clipboard(snap, intent="batch")
+        if clip_text:
+            with contextlib.suppress(Exception):
+                app = QtWidgets.QApplication.instance()
+                if app is not None and app.clipboard() is not None:
+                    app.clipboard().setText(clip_text)
+
     def _design_from_window(self, window):
         design = self._de_app_module.get_design_in_uu_from_window(window)
         if design is None:
@@ -155,6 +223,73 @@ class ContextUi:
     def _de_action(self, action, window):
         del action
         return self._capture_de_window(window)
+
+    def _annotate_de_window(self, action, window):
+        del action
+        if self.staging is None:
+            return self._capture_de_window(window)
+        try:
+            from .context import compute_cellview_fingerprint
+            from .popover import show_annotation_popover
+        except ImportError:
+            from context import compute_cellview_fingerprint
+            from popover import show_annotation_popover
+
+        design = self._design_from_window(window)
+        envelope = self.registry.capture_design(design, window, "popover-vnext")
+        identity = envelope.get("target", {}).get("identity", {})
+        cellview = envelope.get("target", {}).get("display_name") or ""
+        workspace = identity.get("workspace_path") or self._workspace_path()
+        selection_info = envelope.get("selection") or {}
+        items = list(selection_info.get("items") or [])
+        fingerprint = compute_cellview_fingerprint(design)
+        layers = sorted({item.get("layer") for item in items if item.get("layer")})
+        layer_str = f" ({', '.join(layers[:3])})" if layers else ""
+        if items:
+            summary_text = f"{len(items)} selected{layer_str} · {cellview}"
+        else:
+            summary_text = f"active design · {cellview}"
+
+        def _stage(note_text: str, *, copy_intent: str = "single"):
+            up = self.staging.upsert_group(
+                {
+                    "eda": "ads",
+                    "workspace": workspace,
+                    "cellview": cellview,
+                    "cellview_fingerprint": fingerprint,
+                    "selection": items,
+                    "bbox_uu": selection_info.get("bbox_uu"),
+                    "note": note_text,
+                    "copy_intent": copy_intent,
+                }
+            )
+            if copy_intent in ("single", "batch"):
+                clip_text = self._format_batch_clipboard(up["batch"], intent=copy_intent)
+                if clip_text:
+                    self._copy_text(clip_text)
+
+        def _dispatch(note_text: str):
+            _stage(note_text, copy_intent="none")
+            self._dispatch_current_batch()
+
+        def _remove_group(group_id: str):
+            _removed, updated = self.staging.delete_group(group_id)
+            return list(updated.get("groups") or [])
+
+        snap = self.staging.snapshot()
+        current_groups = list(snap.get("groups") or [])
+
+        show_annotation_popover(
+            group_label=self.staging.next_label(),
+            summary_text=summary_text,
+            staged_count=len(current_groups),
+            staged_groups=current_groups,
+            on_stage=_stage,
+            on_dispatch=_dispatch,
+            on_clear=self.staging.clear,
+            on_remove_group=_remove_group,
+        )
+        return self.staging.snapshot()
 
     def _supported_de_window(self, window_or_definition):
         window_type = getattr(window_or_definition, "window_type", None)
@@ -171,9 +306,22 @@ class ContextUi:
         return window_type in supported
 
     def _replace_native_action(self, menu):
-        existing = _safe_call(menu, "find_action", ACTION_NAME)
-        if existing is not None:
-            _safe_call(menu, "remove_action", existing)
+        for name in (
+            ANNOTATE_ACTION_NAME,
+            "Annotate Selection (vNext)",
+            "Show EDA Agent Panel",
+            ACTION_NAME,
+        ):
+            existing = _safe_call(menu, "find_action", name)
+            if existing is not None:
+                _safe_call(menu, "remove_action", existing)
+        if self.staging is not None:
+            # Intentionally do NOT hardcode a default shortcut: users trigger via
+            # right-click immediately or bind any custom key in ADS Hot Key Configuration.
+            annotate_action = self._de_app_module.Action(
+                ANNOTATE_ACTION_NAME, self._guard(self._annotate_de_window), None
+            )
+            menu.add_action(annotate_action)
         action = self._de_app_module.Action(ACTION_NAME, self._guard(self._de_action), None)
         menu.add_action(action)
 

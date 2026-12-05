@@ -1,11 +1,31 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-from platformdirs import user_cache_path, user_config_path, user_data_path
-
 APP_NAME = "ads-agent"
+
+
+def _stdlib_user_path(kind: str, app_name: str, *, ensure: bool = True) -> Path:
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        path = base / app_name / "Cache" if kind == "cache" else base / app_name
+    elif sys.platform == "darwin":
+        sub = "Caches" if kind == "cache" else "Application Support"
+        path = Path.home() / "Library" / sub / app_name
+    else:
+        env_var, default_rel = {
+            "config": ("XDG_CONFIG_HOME", ".config"),
+            "data": ("XDG_DATA_HOME", ".local/share"),
+            "cache": ("XDG_CACHE_HOME", ".cache"),
+        }[kind]
+        configured = os.environ.get(env_var, "").strip()
+        base = Path(configured).expanduser() if configured else Path.home() / default_rel
+        path = base / app_name
+    if ensure:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def _override_root(*, ensure: bool = True) -> Path | None:
@@ -25,7 +45,7 @@ def config_dir(*, ensure: bool = True) -> Path:
         if ensure:
             path.mkdir(parents=True, exist_ok=True)
         return path
-    return user_config_path(APP_NAME, appauthor=False, ensure_exists=ensure)
+    return _stdlib_user_path("config", APP_NAME, ensure=ensure)
 
 
 def data_dir(*, ensure: bool = True) -> Path:
@@ -35,7 +55,7 @@ def data_dir(*, ensure: bool = True) -> Path:
         if ensure:
             path.mkdir(parents=True, exist_ok=True)
         return path
-    return user_data_path(APP_NAME, appauthor=False, ensure_exists=ensure)
+    return _stdlib_user_path("data", APP_NAME, ensure=ensure)
 
 
 def cache_dir(*, ensure: bool = True) -> Path:
@@ -45,7 +65,7 @@ def cache_dir(*, ensure: bool = True) -> Path:
         if ensure:
             path.mkdir(parents=True, exist_ok=True)
         return path
-    return user_cache_path(APP_NAME, appauthor=False, ensure_exists=ensure)
+    return _stdlib_user_path("cache", APP_NAME, ensure=ensure)
 
 
 def config_file(*, ensure: bool = True) -> Path:

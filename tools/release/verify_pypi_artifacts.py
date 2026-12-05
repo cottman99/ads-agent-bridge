@@ -29,7 +29,13 @@ def compare_digests(local: dict[str, str], payload: dict[str, object]) -> dict[s
         for name, digest in local.items()
         if name in remote and remote[name] != digest
     }
-    return {"ok": not missing and not mismatched, "local": local, "pypi": remote, "missing": missing, "mismatched": mismatched}
+    return {
+        "ok": not missing and not mismatched,
+        "local": local,
+        "pypi": remote,
+        "missing": missing,
+        "mismatched": mismatched,
+    }
 
 
 def fetch_payload(project: str, version: str, timeout: float) -> dict[str, object]:
@@ -41,7 +47,9 @@ def fetch_payload(project: str, version: str, timeout: float) -> dict[str, objec
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify that PyPI received the exact CI-built distributions.")
+    parser = argparse.ArgumentParser(
+        description="Verify that PyPI received the exact CI-built distributions."
+    )
     parser.add_argument("--project", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--dist-dir", type=Path, required=True)
@@ -64,7 +72,9 @@ def main() -> int:
             last_error = json.dumps(result, sort_keys=True)
         if attempt < args.attempts:
             time.sleep(args.interval)
-    raise SystemExit(f"PyPI artifact verification failed after {args.attempts} attempts: {last_error}")
+    raise SystemExit(
+        f"PyPI artifact verification failed after {args.attempts} attempts: {last_error}"
+    )
 
 
 if __name__ == "__main__":

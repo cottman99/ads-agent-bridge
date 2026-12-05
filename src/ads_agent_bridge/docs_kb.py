@@ -14,9 +14,8 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
-import html2text
-from bs4 import BeautifulSoup
 from eda_bridge_runtime.build_lock import build_lock
+from eda_bridge_runtime.html_utils import html_to_markdown
 
 from .models import AdsInstance
 from .paths import docs_cache
@@ -129,7 +128,7 @@ def _page_record(domain: str, root: Path, path: Path) -> tuple[str, str, str, st
     )
 
 
-def _normalized_title(soup: BeautifulSoup, path: Path, content=None) -> str:
+def _normalized_title(soup, path: Path, content=None) -> str:
     # The visible page heading is the canonical document title. ADS Sphinx
     # packages append product/build branding to <title>, which is useful in a
     # browser tab but becomes duplicated retrieval noise in Markdown.
@@ -143,7 +142,7 @@ def _normalized_title(soup: BeautifulSoup, path: Path, content=None) -> str:
     return title or path.stem
 
 
-def _main_content(soup: BeautifulSoup):
+def _main_content(soup):
     content = next(
         (node for selector in MAIN_CONTENT_SELECTORS if (node := soup.select_one(selector))),
         None,
@@ -171,16 +170,24 @@ def _clean_markdown(markdown: str, title: str) -> str:
 
 def _markdown_record(domain: str, root: Path, path: Path) -> tuple[str, str]:
     raw = path.read_text(encoding="utf-8", errors="ignore")
-    soup = BeautifulSoup(raw, "html.parser")
-    content = _main_content(soup)
-    title = _normalized_title(soup, path, content)
-    converter = html2text.HTML2Text()
-    converter.body_width = 0
-    converter.ignore_images = True
-    converter.ignore_emphasis = False
-    converter.ignore_links = False
-    converter.skip_internal_links = True
-    markdown = _clean_markdown(converter.handle(str(content)), title)
+    try:
+        import html2text
+        from bs4 import BeautifulSoup
+    except ImportError:
+        html_title, first_h1, raw_markdown = html_to_markdown(raw, skip_internal_links=True)
+        title = first_h1 or _strip_product_branding(html_title or "") or path.stem
+        markdown = _clean_markdown(raw_markdown, title)
+    else:
+        soup = BeautifulSoup(raw, "html.parser")
+        content = _main_content(soup)
+        title = _normalized_title(soup, path, content)
+        converter = html2text.HTML2Text()
+        converter.body_width = 0
+        converter.ignore_images = True
+        converter.ignore_emphasis = False
+        converter.ignore_links = False
+        converter.skip_internal_links = True
+        markdown = _clean_markdown(converter.handle(str(content)), title)
     header = f"# {title}\n\nSource: `{path}`\n\n"
     return title, header + markdown + ("\n" if markdown else "")
 

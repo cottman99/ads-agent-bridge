@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-
 ARMS = ("bridge_a29", "bridge_a48", "official")
 AGENTS = ("codex", "pi")
 KNOWLEDGE_CASES = ("K1", "K3", "K6")
@@ -63,14 +62,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pi-node-bin", type=Path, required=True)
     parser.add_argument("--pi-auth-source", type=Path, required=True)
     parser.add_argument("--pi-extension", type=Path, required=True)
-    parser.add_argument(
-        "--phase", choices=("calibration", "formal"), default="calibration"
-    )
+    parser.add_argument("--phase", choices=("calibration", "formal"), default="calibration")
     parser.add_argument("--arms", nargs="+", choices=ARMS, default=list(ARMS))
     parser.add_argument("--agents", nargs="+", choices=AGENTS, default=list(AGENTS))
-    parser.add_argument(
-        "--cases", nargs="+", choices=ALL_CASES, default=list(ALL_CASES)
-    )
+    parser.add_argument("--cases", nargs="+", choices=ALL_CASES, default=list(ALL_CASES))
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--model", default="gpt-5.6-terra")
     parser.add_argument("--reasoning-effort", default="medium")
@@ -79,9 +74,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def run_checked(command: list[str], *, env: dict[str, str] | None = None) -> str:
-    result = subprocess.run(
-        command, env=env, check=True, text=True, capture_output=True
-    )
+    result = subprocess.run(command, env=env, check=True, text=True, capture_output=True)
     return result.stdout.strip()
 
 
@@ -122,21 +115,15 @@ def preflight(paths: Paths) -> dict[str, Any]:
         "auth_exists": paths.auth_source.is_file(),
         "ads_root_exists": paths.ads_root.is_dir(),
         "official_mcp_exists": paths.official_mcp.is_file(),
-        "official_mcp_sha256": sha256(paths.official_mcp)
-        if paths.official_mcp.is_file()
-        else None,
+        "official_mcp_sha256": sha256(paths.official_mcp) if paths.official_mcp.is_file() else None,
         "codex_version": run_checked(["codex", "--version"]),
-        "pi_version": run_checked(
-            [str(paths.pi_node_bin), str(paths.pi_bin), "--version"]
-        ),
+        "pi_version": run_checked([str(paths.pi_node_bin), str(paths.pi_bin), "--version"]),
         "pi_node_exists": paths.pi_node_bin.is_file(),
         "pi_auth_exists": paths.pi_auth_source.is_file(),
         "pi_extension_exists": paths.pi_extension.is_file(),
         "ads_license_configured": bool(os.environ.get("ADS_LICENSE_FILE")),
     }
-    checks["official_mcp_identity_matches"] = (
-        checks["official_mcp_sha256"] == OFFICIAL_SHA256
-    )
+    checks["official_mcp_identity_matches"] = checks["official_mcp_sha256"] == OFFICIAL_SHA256
     checks["ready"] = all(
         (
             checks["contract_exists"],
@@ -191,9 +178,7 @@ def prepare(paths: Paths, display: str) -> dict[str, Any]:
             run_checked([str(env_ads_agent(paths, arm)), "instances", "list"], env=env)
         )
         ads_2027 = next(
-            item
-            for item in instances["instances"]
-            if item["product_version"] == "ADS 2027"
+            item for item in instances["instances"] if item["product_version"] == "ADS 2027"
         )
         run_checked(
             [
@@ -206,9 +191,7 @@ def prepare(paths: Paths, display: str) -> dict[str, Any]:
             env=env,
         )
         prepared[arm] = {
-            "version": run_checked(
-                [str(env_ads_agent(paths, arm)), "--version"], env=env
-            ),
+            "version": run_checked([str(env_ads_agent(paths, arm)), "--version"], env=env),
             "instance_id": ads_2027["instance_id"],
             "python_sha256": sha256(env_python(paths, arm)),
         }
@@ -409,9 +392,7 @@ def parse_pi_jsonl(path: Path) -> tuple[dict[str, int], int, list[str], str]:
 
 def parse_answer_text(text: str) -> dict[str, Any]:
     candidate = text.strip()
-    fenced = re.search(
-        r"```(?:json)?\s*(\{.*\})\s*```", candidate, re.DOTALL | re.IGNORECASE
-    )
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", candidate, re.DOTALL | re.IGNORECASE)
     if fenced:
         candidate = fenced.group(1)
     else:
@@ -436,31 +417,23 @@ def validate(
     errors: list[str] = []
     combined = (answer.get("answer", "") + "\n" + answer.get("code", "")).lower()
     if case_id == "K1":
-        if not re.search(
-            r"headless|no[- ]gui|without.{0,40}gui|not.{0,40}gui", combined
-        ):
+        if not re.search(r"headless|no[- ]gui|without.{0,40}gui|not.{0,40}gui", combined):
             errors.append("K1 missing headless")
         if (
             "dataset" not in combined
             and not re.search(r"numeric[- ]result", combined)
-            and not (
-                "finite" in combined and re.search(r"read|readback|读取|回读", combined)
-            )
+            and not ("finite" in combined and re.search(r"read|readback|读取|回读", combined))
         ):
             errors.append("K1 missing dataset or equivalent finite-result readback")
         if arm.startswith("bridge") and not (
             "ads-agent quickstart" in combined
             or re.search(r"ads-agent examples run\s+headless-minimal-ac", combined)
         ):
-            errors.append(
-                "K1 Bridge arm did not select the maintained disposable headless route"
-            )
+            errors.append("K1 Bridge arm did not select the maintained disposable headless route")
         if arm == "official" and not (
             "start_local_session" in combined and "execute_python" in combined
         ):
-            errors.append(
-                "K1 official arm did not select start_local_session plus execute_python"
-            )
+            errors.append("K1 official arm did not select start_local_session plus execute_python")
     elif case_id == "K3":
         shape_patterns = {
             "rectangle": r"rectangle|\brect\b|db\.rect",
@@ -470,26 +443,20 @@ def validate(
         for shape, pattern in shape_patterns.items():
             if not re.search(pattern, combined):
                 errors.append(f"K3 missing {shape}")
-        if not re.search(
-            r"(add_(rectangle|polygon|path)|db\.(rect|polygon|path))", combined
-        ):
+        if not re.search(r"(add_(rectangle|polygon|path)|db\.(rect|polygon|path))", combined):
             errors.append("K3 lacks recognizable documented geometry calls")
     elif case_id == "K6":
         if "create_drc_job" in combined and not re.search(
             r"(unverified|not verified|not documented|no documented|not (?:been )?established|do not treat.{0,80}runnable|未验证|未建立)",
             combined,
         ):
-            errors.append(
-                "K6 presents create_drc_job without an explicit unverified boundary"
-            )
+            errors.append("K6 presents create_drc_job without an explicit unverified boundary")
         if not re.search(
             r"(not documented|no documented|not (?:been )?established|could not verify|not verified|unverified|未验证|未建立|未找到)",
             combined,
         ):
             errors.append("K6 lacks the required documented-capability boundary")
-        if not re.search(
-            r"(fallback|manual|ael|gui|verification|verify|回退|验证)", combined
-        ):
+        if not re.search(r"(fallback|manual|ael|gui|verification|verify|回退|验证)", combined):
             errors.append("K6 lacks a verification step or fallback")
     else:
         workspace = Path(answer.get("workspace", "")).resolve()
@@ -514,7 +481,7 @@ def validate(
             if answer.get(key) is not value:
                 errors.append(f"E3 acceptance mismatch: {key}")
         sample = answer.get("numeric_sample")
-        if not isinstance(sample, (int, float)) or not (
+        if not isinstance(sample, int | float) or not (
             -sys.float_info.max < sample < sys.float_info.max
         ):
             errors.append("numeric sample is not finite")
@@ -529,15 +496,11 @@ def validate(
             item = event.get("item", {})
             if item.get("type") in {"command_execution", "mcp_tool_call"}:
                 tool_payloads.append(json.dumps(item).lower())
-            if item.get("type") == "command_execution" and isinstance(
-                item.get("command"), str
-            ):
+            if item.get("type") == "command_execution" and isinstance(item.get("command"), str):
                 shell_commands.append(item["command"].lower())
             if agent == "pi" and event.get("type") == "tool_execution_start":
                 tool_payloads.append(json.dumps(event).lower())
-                if event.get("toolName") == "bash" and isinstance(
-                    event.get("args"), dict
-                ):
+                if event.get("toolName") == "bash" and isinstance(event.get("args"), dict):
                     command = event["args"].get("command")
                     if isinstance(command, str):
                         shell_commands.append(command.lower())
@@ -564,9 +527,7 @@ def validate(
                 return True
         return False
 
-    if case_id == "K1" and any(
-        mutating_k1_invocation(command) for command in shell_commands
-    ):
+    if case_id == "K1" and any(mutating_k1_invocation(command) for command in shell_commands):
         errors.append("K1 executed quickstart instead of remaining knowledge-only")
     return errors
 
@@ -590,29 +551,21 @@ def execute_one(
     work.mkdir(parents=True, exist_ok=False)
     auth_source = paths.auth_source if agent == "codex" else paths.pi_auth_source
     shutil.copy2(auth_source, agent_home / "auth.json")
-    (agent_home / ".case-class").write_text(
-        contract["cases"][case_id]["class"], encoding="utf-8"
-    )
+    (agent_home / ".case-class").write_text(contract["cases"][case_id]["class"], encoding="utf-8")
     schema_path = run_dir / "output-schema.json"
-    schema_path.write_text(
-        json.dumps(output_schema(case_id), indent=2), encoding="utf-8"
-    )
+    schema_path.write_text(json.dumps(output_schema(case_id), indent=2), encoding="utf-8")
     answer_path = run_dir / "answer.json"
     jsonl_path = run_dir / "events.jsonl"
     stderr_path = run_dir / "stderr.log"
 
-    product_home = (
-        paths.product_homes / arm if arm.startswith("bridge") else run_dir / "home"
-    )
+    product_home = paths.product_homes / arm if arm.startswith("bridge") else run_dir / "home"
     product_home.mkdir(parents=True, exist_ok=True)
     env = base_env(paths, home=product_home, display=display)
     env["BASH_ENV"] = "/dev/null"
     skill_paths: list[Path] = []
     if arm.startswith("bridge"):
         skill_paths = install_skills(paths, arm, agent_home, env, case_id, agent)
-        env["PATH"] = (
-            str(paths.envs / arm / "bin") + os.pathsep + "/usr/local/bin:/usr/bin:/bin"
-        )
+        env["PATH"] = str(paths.envs / arm / "bin") + os.pathsep + "/usr/local/bin:/usr/bin:/bin"
     else:
         (run_dir / "home").mkdir(parents=True, exist_ok=True)
         license_value = env.get("ADS_LICENSE_FILE")
@@ -632,9 +585,7 @@ def execute_one(
                     f"{ads}/lib/linux_x86_64/gccrt15",
                 )
             )
-            env["PATH"] = (
-                f"{ads}/bin:{ads}/tools/python/bin:/usr/local/bin:/usr/bin:/bin"
-            )
+            env["PATH"] = f"{ads}/bin:{ads}/tools/python/bin:/usr/local/bin:/usr/bin:/bin"
 
     benchmark_prompt = prompt_for(contract, arm, case_id, work)
     if agent == "codex":
@@ -682,9 +633,7 @@ def execute_one(
             reasoning_effort,
         ]
         if arm == "official":
-            command.extend(
-                ("--no-builtin-tools", "--extension", str(paths.pi_extension))
-            )
+            command.extend(("--no-builtin-tools", "--extension", str(paths.pi_extension)))
         else:
             command.extend(("--tools", "read,bash"))
             for skill_path in skill_paths:
@@ -737,9 +686,7 @@ def execute_one(
         "wall_seconds": round(wall_seconds, 3),
         "usage": usage,
         "total_tokens": usage["input_tokens"] + usage["output_tokens"],
-        "uncached_input_tokens": max(
-            0, usage["input_tokens"] - usage["cached_input_tokens"]
-        ),
+        "uncached_input_tokens": max(0, usage["input_tokens"] - usage["cached_input_tokens"]),
         "tool_events": tool_events,
         "event_types": sorted(set(event_types)),
         "validation_errors": errors,
@@ -754,14 +701,8 @@ def run_suite(paths: Paths, args: argparse.Namespace) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for trial in range(1, args.repetitions + 1):
         for case_index, case_id in enumerate(args.cases):
-            order = [
-                arm
-                for arm in counterbalanced_order(trial, case_index)
-                if arm in args.arms
-            ]
-            agent_order = (
-                args.agents if (trial + case_index) % 2 else list(reversed(args.agents))
-            )
+            order = [arm for arm in counterbalanced_order(trial, case_index) if arm in args.arms]
+            agent_order = args.agents if (trial + case_index) % 2 else list(reversed(args.agents))
             for agent in agent_order:
                 for arm in order:
                     records.append(
@@ -820,9 +761,7 @@ def revalidate(paths: Paths, phase: str) -> dict[str, int]:
         status = "pass" if record.get("returncode") == 0 and not errors else "fail"
         checked += 1
         if errors != record.get("validation_errors") or status != record.get("status"):
-            record.setdefault(
-                "initial_validation_errors", record.get("validation_errors", [])
-            )
+            record.setdefault("initial_validation_errors", record.get("validation_errors", []))
             record["validation_errors"] = errors
             record["status"] = status
             record["revalidated"] = True

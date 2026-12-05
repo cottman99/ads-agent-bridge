@@ -12,9 +12,15 @@
 
 ![射频工程师从空白电路出发，经过仿真得到经过检查的原生结果](docs/assets/readme/ads-engineer-workflow-v3.png)
 
+## vNext 新特性（`0.3.0a1`）
+
+- **“指哪打哪”短句柄弹窗（`[@eda:Sn ...]`）**：在 ADS 原理图、版图或 DDS 中选定目标后，支持 `Enter` 复制本条 / `+ 暂存` / `Ctrl+Enter` 整批复制，无缝衔接 **DeepSeek Harness**、**Codex**、**Antigravity** 与 **Pi**。
+- **vNext 执行模式与工程清单**：支持只读 `inspect`（自动暴露 `open_cellviews` 与解码后的 OpenAccess `design_manifest`）、可撤回 `live_patch`（事务/撤销/分支回滚 + `helpers.py` 符号索引）以及隔离 `copy_solve` 电路与 Momentum 仿真。
+- 依赖 `eda-bridge-runtime>=0.3.0a1,<0.4`。
+
 ## 运行官方 ADS Python，并核对保存后的结果
 
-ADS Bridge 0.2.0a1 在精确绑定的现场会话或后台暂存工作区执行普通官方 Python。10 月验收在 Windows/Linux 保存并重新打开读回 75 Ohm；Linux 现场修改在同一会话读回 90 Ohm。
+ADS Bridge 0.3.0a1 在精确绑定的现场会话或后台暂存工作区执行普通官方 Python。10 月验收在 Windows/Linux 保存并重新打开读回 75 Ohm；Linux 现场修改在同一会话读回 90 Ohm。
 
 [10 月版本验收](https://github.com/cottman99/eda-bridge-runtime/blob/v0.2.0a1/docs/VALIDATION_2026-10-23_NATIVE_CORE.md) · [执行方式与迁移](docs/NATIVE_EXECUTION.md)。下方电路、求解和耗时示例保留各自标注日期的历史验收结果。
 
@@ -88,8 +94,8 @@ MCP/插件；只运行 ADS 的主机不需要 Agent 侧插件。
 工作区创建、最小电路仿真和数据集回读分别通过后才会成功。
 
 如果机器上还没有 `pipx` 或合适的 Python，可使用版本化的
-[Linux 安装器](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.2.0a1/install.sh)
-或 [Windows PowerShell 安装器](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.2.0a1/install.ps1)。
+[Linux 安装器](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.3.0a1/install.sh)
+或 [Windows PowerShell 安装器](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.3.0a1/install.ps1)。
 它会创建隔离环境，不替换外部管理的系统 Python。
 
 之后再打开真实工作区：
@@ -224,4 +230,4 @@ Runtime 复用一条 SSH 标准输入输出通道，记录每次操作的动机�
 
 ## 截图操作说明
 
-查看[复制上下文与 Agent 粘贴用法](docs/CONTEXT_GUIDE.md)，或[下载 PDF](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.2.0a2/ADS-Context-Guide.pdf)。
+查看[复制上下文与 Agent 粘贴用法](docs/CONTEXT_GUIDE.md)，或[下载 PDF](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.3.0a1/ADS-Context-Guide.pdf)。

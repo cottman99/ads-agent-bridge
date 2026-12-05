@@ -5,6 +5,15 @@ description: Operate an exact Keysight ADS DE or DDS session through official Py
 
 # ADS Agent Bridge
 
+## vNext MCP Short-Circuit
+
+If your active toolset already exposes `eda_context`, `eda_docs`, `eda_inspect`,
+`eda_run`, and `eda_job`, use those vNext MCP tools directly and **stop reading
+the legacy `eda.submit` CLI guide below** (do not shell out to CLI workers).
+In `copy_solve`, use `context["helpers"].run_schematic_sim(cellview)` to generate
+netlists, run `hpeesofsim`, and save `sim_summary.json` + `.csv` under the job's
+promoted `artifact_root` (`summary.json` / `sim_summary.json`) for fast readback.
+
 Use Runtime as the Agent execution path. The CLI supplies setup, administration
 and direct diagnostics. Every operation carries a concise purpose.
 Use `$ads-kb-docs` for documentation-only questions without launching ADS.

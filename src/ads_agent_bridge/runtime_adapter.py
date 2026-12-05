@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -102,6 +104,11 @@ _OPERATIONS = {
     "session.status": {"handler": "_execute_session_status", "mutates": False},
     "session.shutdown": {"handler": "_execute_session_shutdown", "mutates": True},
     "session.launch": {"handler": "_execute_session_launch", "mutates": True},
+    "vnext.context": {"handler": "_execute_vnext_context", "mutates": False},
+    "vnext.inspect": {"handler": "_execute_vnext_run", "mutates": False},
+    "vnext.run": {"handler": "_execute_vnext_run", "mutates": True},
+    "vnext.rollback": {"handler": "_execute_vnext_rollback", "mutates": True},
+    "vnext.job_status": {"handler": "_execute_vnext_job_status", "mutates": False},
 }
 
 
@@ -112,6 +119,23 @@ class _AdsAdapterBase:
         from eda_bridge_runtime.resources import resource_keys
 
         target = dict(request.target)
+        if (
+            request.operation == "vnext.run"
+            and str((request.payload or {}).get("mode") or "") == "copy_solve"
+        ):
+            source = (
+                request.payload.get("workspace")
+                or target.get("workspace")
+                or target.get("project")
+                or "unresolved"
+            )
+            canonical = (
+                os.path.normcase(str(Path(str(source)).expanduser().resolve()))
+                if source != "unresolved"
+                else "unresolved"
+            )
+            patch_id = str(request.payload.get("patch_id") or request.request_id)
+            return (f"keysight-ads:copy_solve:{canonical}:{patch_id}",)
         continuation = continuation_reference(target, request.payload)
         if continuation:
             target.update(resolve_continuation_context(continuation)["identity"])
@@ -1407,6 +1431,561 @@ class _AdsAdapterBase:
             },
         )
 
+    def _probe_live_vnext_sessions(self, profile: str) -> list[dict[str, Any]]:
+        from .bridge_client import list_sessions
+
+        discovered: list[dict[str, Any]] = []
+        for sess in list_sessions(profile):
+            s_slot = str(sess.get("slot") or "").strip()
+            if not s_slot:
+                continue
+            entry: dict[str, Any] = {
+                "slot": s_slot,
+                "profile": sess.get("profile") or profile,
+                "pid": sess.get("pid"),
+                "display": sess.get("display"),
+                "started_at": sess.get("started_at"),
+                "reachable": False,
+                "workspace": None,
+                "cellview": None,
+                "staged_count": 0,
+                "staged_updated_at": "",
+            }
+            try:
+                resp = bridge_request("vnext_context", {}, s_slot, profile, timeout=2.5)
+                if resp.get("ok") and isinstance(resp.get("result"), dict):
+                    res = resp["result"]
+                    active = res.get("active_session") or {}
+                    batch = res.get("staged_batch") or {}
+                    groups = batch.get("groups") or []
+                    entry.update(
+                        {
+                            "reachable": True,
+                            "display": active.get("display") or entry["display"],
+                            "workspace": active.get("workspace"),
+                            "cellview": active.get("cellview"),
+                            "staged_count": len(groups),
+                            "staged_updated_at": str(batch.get("updated_at") or ""),
+                            "_context": res,
+                        }
+                    )
+            except Exception:
+                pass
+            discovered.append(entry)
+        return discovered
+
+    def _select_vnext_slot(
+        self,
+        slot: str | None,
+        profile: str,
+        *,
+        workspace: str | None = None,
+        cellview: str | None = None,
+        probed: list[dict[str, Any]] | None = None,
+    ) -> str | None:
+        if slot:
+            return str(slot)
+        sessions = probed if probed is not None else self._probe_live_vnext_sessions(profile)
+        reachable = [s for s in sessions if s.get("reachable")]
+        if not reachable:
+            return str(sessions[0]["slot"]) if len(sessions) == 1 else None
+        if workspace:
+            norm_ws = str(workspace).replace("\\", "/").rstrip("/")
+            exact_ws = [
+                s
+                for s in reachable
+                if s.get("workspace")
+                and str(s["workspace"]).replace("\\", "/").rstrip("/") == norm_ws
+            ]
+            if exact_ws:
+                reachable = exact_ws
+        if cellview:
+            exact_cv = [s for s in reachable if s.get("cellview") == cellview]
+            if exact_cv:
+                reachable = exact_cv
+        # 1. Prefer the window where the user most recently staged annotations (Ctrl+Shift+A)
+        staged = [s for s in reachable if int(s.get("staged_count") or 0) > 0]
+        if staged:
+            staged.sort(key=lambda s: str(s.get("staged_updated_at") or ""), reverse=True)
+            return str(staged[0]["slot"])
+        # 2. Single reachable session
+        if len(reachable) == 1:
+            return str(reachable[0]["slot"])
+        # 3. Prefer a session with an open workspace, newest first
+        with_ws = [s for s in reachable if s.get("workspace")]
+        pool = with_ws or reachable
+        pool.sort(key=lambda s: str(s.get("started_at") or ""), reverse=True)
+        return str(pool[0]["slot"])
+
+    @staticmethod
+    def _scan_ads_workspace_manifest(
+        workspace_path: str,
+        *,
+        open_cellviews: list[str] | None = None,
+        limit: int = 40,
+    ) -> dict[str, Any]:
+        ws = Path(workspace_path)
+        manifest: dict[str, Any] = {
+            "workspace": str(ws),
+            "libraries": [],
+            "cellviews": [],
+            "truncated": False,
+        }
+        if isinstance(open_cellviews, list):
+            manifest["open_cellviews"] = [str(cv) for cv in open_cellviews if cv]
+        if not ws.is_dir():
+            return manifest
+
+        ws_resolved = ws.resolve()
+        lib_dirs: list[tuple[str, Path]] = []
+        seen_libs: set[str] = set()
+        lib_defs = ws / "lib.defs"
+        if lib_defs.is_file():
+            try:
+                for raw_line in lib_defs.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = raw_line.strip()
+                    if not line or line.startswith("#") or line.startswith("--"):
+                        continue
+                    parts = line.split(None, 2)
+                    if len(parts) < 3 or parts[0].upper() not in {"DEFINE", "SOFTDEFINE"}:
+                        continue
+                    lib_name = parts[1].strip()
+                    raw_path = parts[2].strip().strip('"').strip("'")
+                    if not raw_path or raw_path.startswith("$"):
+                        continue
+                    cand = Path(raw_path)
+                    cand = (ws / cand).resolve() if not cand.is_absolute() else cand.resolve()
+                    try:
+                        cand.relative_to(ws_resolved)
+                    except ValueError:
+                        # Exclude external PDK / read-only reference libraries outside workspace.
+                        continue
+                    if cand.is_dir() and lib_name not in seen_libs:
+                        seen_libs.add(lib_name)
+                        lib_dirs.append((lib_name, cand))
+            except OSError:
+                pass
+
+        if not lib_dirs:
+            try:
+                for child in sorted(ws.iterdir(), key=lambda p: p.name.casefold()):
+                    if (
+                        child.is_dir()
+                        and child.name.endswith("_lib")
+                        and child.name not in seen_libs
+                    ):
+                        seen_libs.add(child.name)
+                        lib_dirs.append((child.name, child))
+            except OSError:
+                pass
+
+        import re
+
+        def _decode_oa_name(raw_name: str) -> str:
+            # OpenAccess POSIX directory names escape uppercase letters as '%X' and '%' as '%%'.
+            return re.sub(r"%([A-Z%])", r"\1", raw_name)
+
+        manifest["libraries"] = [name for name, _ in lib_dirs[:limit]]
+        cellviews: list[str] = []
+        view_markers = ("schematic.oa", "layout.oa", "symbol.oa", "master.tag")
+        for lib_name, lib_dir in lib_dirs:
+            try:
+                cells = sorted(
+                    (p for p in lib_dir.iterdir() if p.is_dir() and not p.name.startswith(".")),
+                    key=lambda p: p.name.casefold(),
+                )
+            except OSError:
+                continue
+            for cell_dir in cells:
+                cell_name = _decode_oa_name(cell_dir.name)
+                try:
+                    views = sorted(
+                        (
+                            p
+                            for p in cell_dir.iterdir()
+                            if p.is_dir() and not p.name.startswith(".")
+                        ),
+                        key=lambda p: p.name.casefold(),
+                    )
+                except OSError:
+                    continue
+                for view_dir in views:
+                    if not any((view_dir / marker).exists() for marker in view_markers):
+                        continue
+                    view_name = _decode_oa_name(view_dir.name)
+                    cellviews.append(f"{lib_name}:{cell_name}:{view_name}")
+                    if len(cellviews) >= limit:
+                        manifest["truncated"] = True
+                        manifest["cellviews"] = cellviews
+                        return manifest
+        manifest["cellviews"] = cellviews
+        return manifest
+
+    def _attach_vnext_manifest(
+        self, data: dict[str, Any], *, include_manifest: bool
+    ) -> dict[str, Any]:
+        if not include_manifest:
+            return data
+        active = data.get("active_session")
+        if not isinstance(active, dict):
+            return data
+        ws = str(active.get("workspace") or "").strip()
+        if not ws:
+            return data
+        updated_active = dict(active)
+        updated_active["design_manifest"] = self._scan_ads_workspace_manifest(
+            ws, open_cellviews=updated_active.get("open_cellviews")
+        )
+        return {**data, "active_session": updated_active}
+
+    def _execute_vnext_context(
+        self,
+        request,
+        context,
+        slot,
+        profile,
+        continuation_record,
+        decoded_context,
+        context_id,
+        native_continuation,
+    ):
+        del context, continuation_record, decoded_context, context_id, native_continuation
+        _, AdapterResult, _, _, _ = _runtime_imports()
+        version = ""
+        try:
+            instance = select_instance(request.target.get("instance"))
+            version = str(instance.product_version or instance.year or "")
+        except Exception:
+            version = ""
+
+        payload = request.payload or {}
+        include_manifest = bool(payload.get("include_manifest"))
+        dismissed = list(payload.get("dismissed_origin_ids") or [])
+        probed = self._probe_live_vnext_sessions(profile)
+        live_sessions = [{k: v for k, v in item.items() if k != "_context"} for item in probed]
+        selected_slot = self._select_vnext_slot(
+            slot,
+            profile,
+            workspace=payload.get("workspace"),
+            cellview=payload.get("cellview"),
+            probed=probed,
+        )
+        if selected_slot is not None:
+            cached = (
+                None
+                if dismissed
+                else next(
+                    (
+                        item.get("_context")
+                        for item in probed
+                        if item.get("slot") == selected_slot and item.get("_context")
+                    ),
+                    None,
+                )
+            )
+            if isinstance(cached, dict):
+                data = dict(cached)
+                if version:
+                    data["version"] = version
+                data["live_sessions"] = live_sessions
+                data = self._attach_vnext_manifest(data, include_manifest=include_manifest)
+                return AdapterResult(status="passed", result=data)
+            try:
+                ctx_args = {"dismissed_origin_ids": dismissed} if dismissed else {}
+                resp = bridge_request(
+                    "vnext_context", ctx_args, selected_slot, profile, timeout=5.0
+                )
+                if resp.get("ok") and isinstance(resp.get("result"), dict):
+                    data = dict(resp["result"])
+                    if version:
+                        data["version"] = version
+                    data["live_sessions"] = live_sessions
+                    data = self._attach_vnext_manifest(data, include_manifest=include_manifest)
+                    return AdapterResult(status="passed", result=data)
+            except Exception:
+                pass
+        return AdapterResult(
+            status="passed",
+            result={
+                "version": version,
+                "active_session": None,
+                "live_sessions": live_sessions,
+                "fingerprints": {},
+                "staged_batch": None,
+            },
+        )
+
+    def _execute_vnext_run(
+        self,
+        request,
+        context,
+        slot,
+        profile,
+        continuation_record,
+        decoded_context,
+        context_id,
+        native_continuation,
+    ):
+        del continuation_record, decoded_context, context_id, native_continuation
+        _, AdapterResult, _, _, _ = _runtime_imports()
+        mode = str(request.payload.get("mode") or "")
+        code = str(request.payload.get("code") or "")
+        validate_code = request.payload.get("validate_code")
+        summary = str(request.payload.get("summary") or request.purpose)
+        patch_id = str(request.payload.get("patch_id") or f"vnext-{request.run_id[-12:]}")
+
+        if mode in {"inspect", "live_patch"}:
+            selected_slot = self._select_vnext_slot(
+                slot,
+                profile,
+                workspace=request.payload.get("workspace"),
+                cellview=request.payload.get("cellview"),
+            )
+            if not selected_slot:
+                raise RuntimeError(f"No live ADS GUI session is available for mode={mode!r}")
+            args = {
+                "mode": mode,
+                "code": code,
+                "validate_code": validate_code,
+                "summary": summary,
+                "patch_id": patch_id,
+                "staged_batch": request.payload.get("staged_batch"),
+                "workspace": request.payload.get("workspace"),
+                "cellview": request.payload.get("cellview"),
+                "cellviews": request.payload.get("cellviews"),
+                "branch_name": request.payload.get("branch_name"),
+                "purpose": request.purpose,
+                "admission": context.admission,
+            }
+            resp = bridge_request(
+                "vnext_live_run",
+                args,
+                selected_slot,
+                profile,
+                timeout=float(request.payload.get("wait_seconds") or 120),
+            )
+            if not resp.get("ok"):
+                from eda_bridge_runtime.errors import ExecutionError
+
+                failure = resp.get("failure") or {}
+                raise ExecutionError(
+                    failure.get("code", "execution_failed"),
+                    str(resp.get("error") or f"ADS vNext {mode} failed"),
+                    phase=failure.get("phase", "execution"),
+                    evidence=failure.get("evidence"),
+                )
+            return AdapterResult(status="passed", result=dict(resp.get("result") or {}))
+
+        if mode == "copy_solve":
+            from .design_plan import workspace_fingerprint
+
+            workspace = request.payload.get("workspace")
+            if not workspace:
+                # Auto-infer open workspace from an unambiguous live ADS GUI session.
+                probed = self._probe_live_vnext_sessions(profile)
+                open_workspaces = sorted(
+                    {
+                        str(item["workspace"]).strip()
+                        for item in probed
+                        if item.get("reachable") and item.get("workspace")
+                    }
+                )
+                if len(open_workspaces) == 1:
+                    workspace = open_workspaces[0]
+                elif len(open_workspaces) > 1:
+                    raise ValueError(
+                        f"Multiple live ADS workspaces are open ({open_workspaces}); "
+                        "pass workspace explicitly for copy_solve."
+                    )
+                else:
+                    raise ValueError("ADS copy_solve requires a workspace path")
+            source = Path(str(workspace)).expanduser().resolve()
+            instance = select_instance(request.target.get("instance"))
+            version = str(instance.product_version or instance.year)
+            output_dir = source.parent / f"{source.name}_{patch_id}"
+            artifact_output = source.parent / f"{source.name}_{patch_id}_artifacts"
+            fp = workspace_fingerprint(source)
+            val_source = (
+                str(validate_code)
+                if isinstance(validate_code, str) and validate_code.strip()
+                else "def validate(api, context):\n    return {'status': 'passed'}\n"
+            )
+            plan = {
+                "schema_version": "eda.native-program/v1",
+                "runtime": f"ads.python.{profile}",
+                "mode": "background",
+                "effect": "mutate",
+                "program": {"language": "python", "source": code},
+                "scope": {
+                    "resource_kind": "ads-workspace",
+                    "selectors": {
+                        "instance": instance.instance_id,
+                        "version": version,
+                        "profile": profile,
+                    },
+                    "read_paths": [str(source)],
+                    "write_paths": [str(output_dir), str(artifact_output)],
+                    "artifacts": ["summary.json"],
+                },
+                "transaction": {
+                    "strategy": "adapter_staging",
+                    "source_fingerprints": {str(source): fp},
+                    "fresh_reopen": True,
+                    "promotion": "on_validation",
+                },
+                "validation": {
+                    "program": {"language": "python", "source": val_source},
+                    "required_artifacts": ["summary.json"],
+                },
+                "limits": {
+                    "timeout_seconds": max(
+                        30,
+                        min(
+                            86400,
+                            int(request.payload.get("max_runtime_seconds") or 1800),
+                        ),
+                    ),
+                    "stall_timeout_seconds": (
+                        900
+                        if request.payload.get("stall_timeout_seconds") is None
+                        else max(0, min(86400, int(request.payload["stall_timeout_seconds"])))
+                    ),
+                    "max_output_bytes": 1048576,
+                },
+            }
+            result = execute_native_program(
+                plan,
+                redact_paths=False,
+                admission=context.admission,
+            )
+            promoted_art = str(result.get("artifact_root") or artifact_output)
+            return AdapterResult(
+                status="passed",
+                result={
+                    "state": "passed",
+                    "patch_id": patch_id,
+                    "workspace": str(output_dir),
+                    "output_workspace": str(output_dir),
+                    "artifact_root": promoted_art,
+                    "diff_summary": summary,
+                    "rollback_mode": "none",
+                    "rollback_ready": False,
+                    "program_result": result.get("program_result"),
+                    "validation_result": result.get("validation_result"),
+                    "evidence_paths": [str(output_dir), promoted_art],
+                },
+            )
+
+        raise ValueError(f"Unsupported vnext.run mode: {mode!r}")
+
+    def _execute_vnext_rollback(
+        self,
+        request,
+        context,
+        slot,
+        profile,
+        continuation_record,
+        decoded_context,
+        context_id,
+        native_continuation,
+    ):
+        del continuation_record, decoded_context, context_id, native_continuation
+        _, AdapterResult, _, _, _ = _runtime_imports()
+        selected_slot = self._select_vnext_slot(slot, profile)
+        if not selected_slot:
+            raise RuntimeError("No live ADS GUI session is available for vnext.rollback")
+        resp = bridge_request(
+            "vnext_live_rollback",
+            {
+                "patch_id": str(request.payload.get("patch_id") or ""),
+                "rollback_mode": str(request.payload.get("rollback_mode") or ""),
+                "purpose": request.purpose,
+                "admission": context.admission,
+            },
+            selected_slot,
+            profile,
+            timeout=30.0,
+        )
+        if not resp.get("ok"):
+            raise RuntimeError(str(resp.get("error") or "ADS vNext rollback failed"))
+        return AdapterResult(status="passed", result=dict(resp.get("result") or {}))
+
+    def _execute_vnext_job_status(
+        self,
+        request,
+        context,
+        slot,
+        profile,
+        continuation_record,
+        decoded_context,
+        context_id,
+        native_continuation,
+    ):
+        del (
+            context,
+            slot,
+            profile,
+            continuation_record,
+            decoded_context,
+            context_id,
+            native_continuation,
+        )
+        _, AdapterResult, _, _, _ = _runtime_imports()
+        from eda_bridge_runtime import JobStore
+
+        jobs_path = default_ledger_path().parent / "jobs.sqlite3"
+        store = JobStore(jobs_path)
+        store.recover_orphans()
+        job_id = str(request.payload["job_id"])
+        job = store.get(job_id)
+        latest_progress = None
+        for ev in reversed(store.events(job_id)):
+            detail = ev.get("detail") or {}
+            if detail.get("event") == "job.progress" and isinstance(detail.get("progress"), dict):
+                latest_progress = detail["progress"]
+                break
+        elapsed_seconds = None
+        try:
+            started_dt = datetime.fromisoformat(str(job["created_at"]))
+            end_dt = (
+                datetime.fromisoformat(str(job["updated_at"]))
+                if job["state"] in {"passed", "failed", "cancelled", "uncertain", "orphaned"}
+                else datetime.now(timezone.utc)
+            )
+            elapsed_seconds = round(max(0.0, (end_dt - started_dt).total_seconds()), 1)
+        except Exception:
+            elapsed_seconds = None
+        result_envelope = job.get("result") or {}
+        inner_data = ((result_envelope.get("result") or {}).get("data")) or {}
+        return AdapterResult(
+            status="passed",
+            result={
+                "job_id": job["job_id"],
+                "state": job["state"],
+                "diff_summary": inner_data.get("diff_summary"),
+                "progress": latest_progress,
+                "elapsed_seconds": elapsed_seconds,
+                "metrics": inner_data.get("metrics"),
+                "artifacts": (result_envelope.get("result") or {}).get("artifacts", []),
+                "evidence_paths": inner_data.get("evidence_paths") or [],
+                **(
+                    {"output_workspace": inner_data["output_workspace"]}
+                    if inner_data.get("output_workspace")
+                    else {}
+                ),
+                **(
+                    {"artifact_root": inner_data["artifact_root"]}
+                    if inner_data.get("artifact_root")
+                    else {}
+                ),
+                "program_result": inner_data.get("program_result"),
+                "validation_result": inner_data.get("validation_result"),
+                "rollback_mode": inner_data.get("rollback_mode", "none"),
+                "rollback_ready": bool(inner_data.get("rollback_ready", False)),
+                "error": result_envelope.get("error"),
+            },
+        )
+
 
 def build_runtime(ledger_path: str | Path):
     Adapter, _, ExecutionLedger, Runtime, _ = _runtime_imports()
@@ -1442,7 +2021,15 @@ def serve(ledger_path: str | Path, input_stream, output_stream) -> None:
             job_id,
         ]
 
-    service = DurableService(
+    class AdsDurableService(DurableService):
+        def should_detach(self, request):
+            if request.operation == "vnext.rollback":
+                return False
+            if request.operation == "vnext.run" and request.payload.get("mode") == "live_patch":
+                return False
+            return super().should_detach(request)
+
+    service = AdsDurableService(
         jobs_path, ledger_path, runtime_factory=build_runtime, worker_command=command
     )
     serve_json_lines(input_stream, output_stream, service.handle)

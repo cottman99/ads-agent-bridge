@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import copy
+import gc
 import hashlib
 import json
 import os
@@ -37,9 +38,17 @@ except ImportError:
     from eda_bridge_runtime.python_execution import BoundedTextIO, execute_python
 
 try:
-    from .context import ContextRegistry
+    from .context import (
+        ContextRegistry,
+        RemoteStagingQueue,
+        compute_cellview_fingerprint,
+    )
 except ImportError:
-    from context import ContextRegistry
+    from context import (
+        ContextRegistry,
+        RemoteStagingQueue,
+        compute_cellview_fingerprint,
+    )
 
 try:
     from .contracts import (
@@ -105,7 +114,7 @@ def _session_path(slot: str, profile: str) -> Path:
 
 
 def _jsonable(value: Any, depth: int = 0, max_depth: int = 3) -> Any:
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if value is None or isinstance(value, bool | int | float | str):
         return value
     if isinstance(value, Path):
         return str(value)
@@ -113,7 +122,7 @@ def _jsonable(value: Any, depth: int = 0, max_depth: int = 3) -> Any:
         return {"type": type(value).__name__, "repr": _safe_repr(value)}
     if isinstance(value, dict):
         return {str(key): _jsonable(item, depth + 1, max_depth) for key, item in value.items()}
-    if isinstance(value, (list, tuple, set)):
+    if isinstance(value, list | tuple | set):
         return [_jsonable(item, depth + 1, max_depth) for item in value]
     return {
         "type": type(value).__name__,
@@ -188,7 +197,7 @@ def _error(exc: BaseException | str) -> dict[str, Any]:
         "result": None,
         "stdout": "",
         "stderr": "",
-        "error": str(exc),
+        "error": str(exc) or f"{type(exc).__name__}: {exc!r}",
         "failure": facts,
     }
 
@@ -198,7 +207,9 @@ class _Runtime:
         self.profile = profile
         self.slot = slot
         self.contexts = ContextRegistry(profile, slot=slot)
+        self.staging = RemoteStagingQueue(eda="ads")
         self._live_patch_journal: dict[str, dict[str, Any]] = {}
+        self._vnext_patch_journal: dict[str, dict[str, Any]] = {}
         self._shutdown_state: dict[str, Any] = {"state": "idle"}
         self._dialog_action_state: dict[str, Any] = {"state": "idle"}
         self.namespace: dict[str, Any] = {"__builtins__": __builtins__, "Path": Path}
@@ -234,8 +245,9 @@ class _Runtime:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 result = self._dispatch(command, args)
             max_depth = (
-                8
-                if command.startswith("context_") or command in {"capabilities", "runtime_snapshot"}
+                10
+                if command.startswith(("context_", "vnext_"))
+                or command in {"capabilities", "runtime_snapshot"}
                 else 3
             )
             return {
@@ -324,7 +336,608 @@ class _Runtime:
             return self._safe_shutdown()
         if command == "native.execute":
             return self._native_execute(args)
+        if command == "vnext_context":
+            return self._vnext_context(args)
+        if command == "vnext_staging_snapshot":
+            return self.staging.snapshot()
+        if command == "vnext_staging_upsert":
+            return self.staging.upsert_group(args)
+        if command == "vnext_staging_dispatch":
+            return self.staging.dispatch(global_note=args.get("global_note"))
+        if command == "vnext_staging_clear":
+            return self.staging.clear()
+        if command == "vnext_live_run":
+            return self._vnext_live_run(args)
+        if command == "vnext_live_rollback":
+            return self._vnext_live_rollback(args)
         raise ValueError(f"Unsupported command: {command}")
+
+    def _vnext_active_design_info(self) -> tuple[Any | None, str | None, str | None]:
+        de = self.namespace.get("de")
+        de_app = self.namespace.get("de_app")
+        workspace = None
+        if de is not None:
+            try:
+                if de.workspace_is_open():
+                    workspace = str(Path(de.active_workspace().path).resolve())
+            except Exception:
+                workspace = None
+        design = None
+        cellview = None
+        if de_app is not None:
+            try:
+                window = de_app.current_window()
+                if window is not None:
+                    design = de_app.get_design_in_uu_from_window(window)
+            except Exception:
+                design = None
+        if design is not None:
+            cellview = ":".join(
+                str(getattr(design, name, "") or "")
+                for name in ("lib_name", "cell_name", "view_name")
+            )
+        return design, workspace, cellview
+
+    def _vnext_open_designs_map(self, extra_cellviews: list[str] | None = None) -> dict[str, Any]:
+        """Collect {cellview: design} across open GUI windows and read-only cellviews without switching focus."""
+        designs: dict[str, Any] = {}
+        active_design, _, active_cv = self._vnext_active_design_info()
+        if active_design is not None and active_cv:
+            designs[active_cv] = active_design
+        de_app = self.namespace.get("de_app")
+        if de_app is not None:
+            find_by_type = getattr(de_app, "find_windows_by_type", None)
+            design_from_win = getattr(de_app, "get_design_in_uu_from_window", None)
+            window_types = getattr(de_app, "WindowType", None)
+            if callable(find_by_type) and callable(design_from_win) and window_types is not None:
+                for attr in ("LAYOUT_WINDOW", "SCHEMATIC_WINDOW", "SYMBOL_WINDOW"):
+                    wt = getattr(window_types, attr, None)
+                    if wt is None:
+                        continue
+                    try:
+                        for win in find_by_type(wt) or ():
+                            d = design_from_win(win)
+                            if d is not None:
+                                cv = ":".join(
+                                    str(getattr(d, k, "") or "")
+                                    for k in ("lib_name", "cell_name", "view_name")
+                                )
+                                if cv and cv not in designs:
+                                    designs[cv] = d
+                    except Exception:
+                        continue
+        want = [str(cv).strip() for cv in (extra_cellviews or ()) if str(cv).strip()]
+        if want:
+            db_uu = None
+            try:
+                from keysight.ads.de import db_uu as _db_uu
+
+                db_uu = _db_uu
+            except Exception:
+                db_uu = None
+            if db_uu is not None and hasattr(db_uu, "open_design") and hasattr(db_uu, "DesignMode"):
+                for cv in want:
+                    if cv in designs:
+                        continue
+                    try:
+                        designs[cv] = db_uu.open_design(cv, db_uu.DesignMode.READ_ONLY)
+                    except Exception:
+                        continue
+        return designs
+
+    def _vnext_context(self, args: dict[str, Any] | None = None) -> dict[str, Any]:
+        dismissed = (args or {}).get("dismissed_origin_ids") or []
+        if isinstance(dismissed, list) and dismissed:
+            if hasattr(self.staging, "delete_groups"):
+                self.staging.delete_groups([str(gid) for gid in dismissed if gid])
+            else:
+                for gid in dismissed:
+                    if gid:
+                        self.staging.delete_group(str(gid))
+        design, workspace, cellview = self._vnext_active_design_info()
+        snap = self.staging.snapshot()
+        staged_cvs = [
+            str(g.get("cellview") or "").strip()
+            for g in (snap.get("groups") or [])
+            if (g.get("eda") or "ads") == "ads" and g.get("cellview")
+        ]
+        designs_map = self._vnext_open_designs_map(staged_cvs)
+        fingerprints: dict[str, str] = {}
+        active_session: dict[str, Any] = {
+            "profile": self.profile,
+            "slot": self.slot,
+            "pid": os.getpid(),
+            "display": os.environ.get("DISPLAY"),
+            "workspace": workspace,
+            "cellview": cellview,
+            "open_cellviews": sorted(designs_map.keys()),
+        }
+        for cv, d in designs_map.items():
+            try:
+                fp = compute_cellview_fingerprint(d)
+                fingerprints[f"{workspace or ''}|{cv}"] = fp
+                if cv == cellview:
+                    active_session["cellview_fingerprint"] = fp
+            except Exception:
+                continue
+        if design is not None and cellview and f"{workspace or ''}|{cellview}" not in fingerprints:
+            fp = compute_cellview_fingerprint(design)
+            fingerprints[f"{workspace or ''}|{cellview}"] = fp
+            active_session["cellview_fingerprint"] = fp
+        return {
+            "version": os.environ.get("HPEESOF_DIR", ""),
+            "active_session": active_session,
+            "fingerprints": fingerprints,
+            "staged_batch": snap,
+        }
+
+    def _vnext_live_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        mode = str(args.get("mode") or "live_patch").strip() or "live_patch"
+        if mode not in {"inspect", "live_patch"}:
+            raise ValueError(f"Unsupported ADS vnext_live_run mode: {mode!r}")
+        is_inspect = mode == "inspect"
+        code = _required_text(args, "code")
+        summary = str(
+            args.get("summary") or ("vNext inspect" if is_inspect else "vNext live patch")
+        )[:240]
+        patch_id = str(args.get("patch_id") or f"vnext-{int(time.time() * 1000)}")[:80]
+        validate_code = args.get("validate_code")
+        expected_cellview = str(args.get("cellview") or "").strip() or None
+        expected_workspace = str(args.get("workspace") or "").strip() or None
+        branch_name = str(args.get("branch_name") or "").strip() or None
+        extra_cellviews = list(args.get("cellviews") or [])
+
+        design, workspace, cellview = self._vnext_active_design_info()
+        if self.profile == "de":
+            if expected_workspace and workspace and not _same_path(expected_workspace, workspace):
+                raise ExecutionError(
+                    "target_changed",
+                    f"Active workspace mismatch: expected {expected_workspace}, got {workspace}",
+                )
+            if expected_cellview and not is_inspect:
+                design, cellview = self._resolve_live_design(expected_cellview, activate=True)
+
+        staged_batch = args.get("staged_batch") or self.staging.snapshot()
+        group_cvs = [
+            str(g.get("cellview") or "").strip()
+            for g in ((staged_batch or {}).get("groups") or [])
+            if (g.get("eda") or "ads") == "ads" and g.get("cellview")
+        ]
+        designs_map = self._vnext_open_designs_map([*extra_cellviews, *group_cvs])
+        if is_inspect and expected_cellview and expected_cellview in designs_map:
+            design = designs_map[expected_cellview]
+            cellview = expected_cellview
+        elif not is_inspect and design is not None and cellview:
+            designs_map[cellview] = design
+
+        source_cellview = cellview
+        branched_cell = None
+        de = self.namespace.get("de")
+        db_uu_mod = None
+        tx_type = None
+        if de is not None and self.profile == "de":
+            try:
+                from keysight.ads.de import db_uu as _db_uu
+
+                db_uu_mod = _db_uu
+                if not is_inspect:
+                    tx_type = getattr(_db_uu, "Transaction", None)
+            except Exception:
+                if not is_inspect:
+                    tx_type = getattr(getattr(de, "db", None), "Transaction", None)
+
+        if not is_inspect and branch_name and design is not None and db_uu_mod is not None:
+            lib_name = str(getattr(design, "lib_name", "") or "").strip()
+            view_name = str(getattr(design, "view_name", "layout") or "layout").strip()
+            target_cv = f"{lib_name}:{branch_name}:{view_name}" if lib_name else branch_name
+            lib_obj = getattr(design, "library", None)
+            branch_exists = False
+            if lib_obj is not None:
+                if callable(getattr(lib_obj, "cell_exists", None)):
+                    with contextlib.suppress(Exception):
+                        branch_exists = bool(lib_obj.cell_exists(branch_name))
+                elif getattr(lib_obj, "cells", None) is not None:
+                    with contextlib.suppress(Exception):
+                        branch_exists = any(
+                            getattr(c, "name", None) == branch_name for c in lib_obj.cells
+                        )
+            branch_design = None
+            if branch_exists:
+                with contextlib.suppress(Exception):
+                    branch_design, _ = self._resolve_live_design(target_cv, activate=False)
+                if branch_design is None and callable(getattr(db_uu_mod, "open_design", None)):
+                    with contextlib.suppress(Exception):
+                        append_mode = getattr(
+                            getattr(db_uu_mod, "DesignMode", None),
+                            "APPEND",
+                            getattr(getattr(db_uu_mod, "DesignMode", None), "WRITE", None),
+                        )
+                        branch_design = db_uu_mod.open_design(target_cv, append_mode)
+            if branch_design is None:
+                creator = (
+                    getattr(db_uu_mod, "create_schematic", None)
+                    if view_name == "schematic"
+                    else getattr(db_uu_mod, "create_layout", None)
+                )
+                if not callable(creator) or not callable(getattr(db_uu_mod, "copy_design", None)):
+                    raise RuntimeError(
+                        "ADS db_uu create/copy_design API unavailable for branch_design"
+                    )
+                branch_design = creator(target_cv)
+                db_uu_mod.copy_design(design, branch_design)
+            design = branch_design
+            cellview = target_cv
+            designs_map[target_cv] = branch_design
+            branched_cell = branch_name
+
+        pre_modified = False
+        if not is_inspect and not branched_cell and design is not None and cellview:
+            ael_mod = self.namespace.get("ael")
+            if ael_mod is not None:
+                with contextlib.suppress(Exception):
+                    dc = ael_mod.call.de_get_design_context_from_name(cellview)
+                    pre_modified = bool(ael_mod.call.db_design_is_modified(dc))
+
+        pre_fp = (
+            compute_cellview_fingerprint(design)
+            if (not is_inspect and design is not None)
+            else None
+        )
+        api = SimpleNamespace(
+            **{
+                key: value
+                for key, value in self.namespace.items()
+                if key in {"de", "dds", "ael", "de_app"}
+            }
+        )
+        if db_uu_mod is not None:
+            api.db = db_uu_mod
+
+        context = {
+            "workspace": workspace,
+            "cellview": cellview,
+            "design": design,
+            "designs": designs_map,
+            "staged_batch": staged_batch,
+            "groups": list((staged_batch or {}).get("groups") or []),
+            "mode": mode,
+            "summary": summary,
+            "patch_id": patch_id,
+        }
+
+        program = {"language": "python", "source": code}
+        max_out = int(args.get("max_output_bytes") or 1048576)
+        started = time.monotonic()
+
+        if not is_inspect and design is not None and tx_type is not None:
+            with tx_type(design, f"EDA vNext {patch_id}") as tx:
+                program_result = execute_python(program, api, context, max_output_bytes=max_out)
+                tx.commit()
+            if branched_cell is not None and callable(getattr(design, "save_design", None)):
+                # Persist the newly branched cellview only (never the original user cell)
+                # so subsequent read-only inspect sees real branch data and window close won't prompt.
+                with contextlib.suppress(Exception):
+                    design.save_design()
+        else:
+            program_result = execute_python(program, api, context, max_output_bytes=max_out)
+
+        post_fp = (
+            compute_cellview_fingerprint(design)
+            if (not is_inspect and design is not None)
+            else None
+        )
+        can_revert = bool(
+            not is_inspect
+            and design is not None
+            and callable(getattr(design, "revert_design", None))
+        )
+        if is_inspect or design is None:
+            rollback_mode = "none"
+        elif branched_cell is not None:
+            rollback_mode = "delete_branch"
+        elif can_revert:
+            rollback_mode = "revert_unsaved"
+        else:
+            rollback_mode = "none"
+
+        if rollback_mode == "none":
+            rollback_scope = "none"
+        elif rollback_mode == "delete_branch":
+            rollback_scope = "atomic_branch"
+        elif rollback_mode == "revert_unsaved" and pre_modified:
+            rollback_scope = "to_last_disk_save"
+        else:
+            rollback_scope = "patch_only"
+
+        rollback_warning = (
+            "Design already had unsaved edits before this patch; Revert reloads from the last disk save and will discard prior unsaved edits too."
+            if rollback_scope == "to_last_disk_save"
+            else None
+        )
+
+        def _cleanup_on_failure() -> tuple[bool, str | None]:
+            nonlocal design
+            if rollback_mode == "transaction":
+                with contextlib.suppress(Exception):
+                    design.undo()
+                    return True, None
+            elif rollback_mode == "revert_unsaved":
+                if pre_modified:
+                    return False, "design_had_prior_unsaved_edits"
+                with contextlib.suppress(Exception):
+                    design.revert_design()
+                    return True, None
+            elif rollback_mode == "delete_branch" and branched_cell is not None:
+                lib_to_del = str(getattr(design, "lib_name", "") or "")
+                designs_map.clear()
+                context.clear()
+                design = None
+                if self._delete_ads_branch_cell(lib_to_del, branched_cell):
+                    return True, None
+            return False, None
+
+        validation_result = None
+        if isinstance(validate_code, str) and validate_code.strip():
+            val_program = {"language": "python", "source": validate_code}
+            validation_result = execute_python(
+                val_program, api, context, entrypoint="validate", max_output_bytes=max_out
+            )
+            if validation_result.get("status") != "passed":
+                auto_reverted, skip_reason = _cleanup_on_failure()
+                evidence: dict[str, Any] = {
+                    "program_result": program_result,
+                    "validation_result": validation_result,
+                    "auto_reverted": auto_reverted,
+                }
+                if skip_reason:
+                    evidence["cleanup_skipped_reason"] = skip_reason
+                raise ExecutionError(
+                    "validation_failed",
+                    "ADS vNext live validation did not pass",
+                    phase="validation",
+                    evidence=evidence,
+                )
+
+        if not is_inspect and design is not None and rollback_mode != "none":
+            self._vnext_patch_journal[patch_id] = {
+                "workspace": workspace,
+                "cellview": cellview,
+                "source_cellview": source_cellview,
+                "branch_cell": branched_cell,
+                "lib_name": getattr(design, "lib_name", None),
+                "pre_fingerprint": pre_fp,
+                "post_fingerprint": post_fp,
+                "pre_modified": pre_modified,
+                "rollback_mode": rollback_mode,
+                "rollback_scope": rollback_scope,
+                "rollback_warning": rollback_warning,
+            }
+
+        if not is_inspect and branched_cell is not None and design is not None:
+            # Release non-windowed Python design handle so delete_branch rollback isn't blocked.
+            if not self._find_open_windows_for_cell(
+                str(getattr(design, "lib_name", "") or ""), branched_cell
+            ):
+                with contextlib.suppress(Exception):
+                    if callable(getattr(design, "close_design", None)):
+                        design.close_design()
+            designs_map.clear()
+            context.clear()
+
+        elapsed_ms = round((time.monotonic() - started) * 1000, 3)
+        return {
+            "state": "passed",
+            "mode": mode,
+            "patch_id": patch_id,
+            "workspace": workspace,
+            "cellview": cellview,
+            "pre_fingerprint": pre_fp,
+            "post_fingerprint": post_fp,
+            "fingerprint_changed": False if is_inspect else (pre_fp != post_fp),
+            "pre_modified": pre_modified,
+            "diff_summary": summary,
+            "rollback_mode": rollback_mode,
+            "rollback_scope": rollback_scope,
+            **({"rollback_warning": rollback_warning} if rollback_warning else {}),
+            "rollback_ready": rollback_mode != "none",
+            "program_result": program_result,
+            "validation_result": validation_result,
+            "elapsed_ms": elapsed_ms,
+        }
+
+    def _find_open_windows_for_cell(self, lib_name: str, cell_name: str) -> list[tuple[Any, Any]]:
+        de_app = self.namespace.get("de_app")
+        if de_app is None or not cell_name:
+            return []
+        find_by_type = getattr(de_app, "find_windows_by_type", None)
+        window_types = getattr(de_app, "WindowType", None)
+        design_from_window = getattr(de_app, "get_design_in_uu_from_window", None)
+        if not callable(find_by_type) or window_types is None or not callable(design_from_window):
+            return []
+        matches: list[tuple[Any, Any]] = []
+        for attr in ("LAYOUT_WINDOW", "SCHEMATIC_WINDOW", "SYMBOL_WINDOW"):
+            wt = getattr(window_types, attr, None)
+            if wt is None:
+                continue
+            with contextlib.suppress(Exception):
+                for win in find_by_type(wt) or ():
+                    cand = design_from_window(win)
+                    if cand is None:
+                        continue
+                    c_lib = str(getattr(cand, "lib_name", "") or "")
+                    c_cell = str(getattr(cand, "cell_name", "") or "")
+                    if c_cell == cell_name and (not lib_name or c_lib == lib_name):
+                        matches.append((win, cand))
+        return matches
+
+    def _verify_open_branch_fingerprint(
+        self, lib_name: str, branch_cell: str, expected_fp: str | None
+    ) -> None:
+        if not expected_fp:
+            return
+        for _win, cand in self._find_open_windows_for_cell(lib_name, branch_cell):
+            if compute_cellview_fingerprint(cand) != expected_fp:
+                raise RuntimeError(
+                    "ADS live rollback refused because the branch design changed after the patch"
+                )
+
+    def _close_open_windows_for_cell(self, lib_name: str, branch_cell: str) -> None:
+        ael_mod = self.namespace.get("ael")
+        for win, cand in self._find_open_windows_for_cell(lib_name, branch_cell):
+            with contextlib.suppress(Exception):
+                if callable(getattr(cand, "revert_design", None)):
+                    cand.revert_design()
+            qw = getattr(win, "qwidget", None)
+            if qw is not None and callable(getattr(qw, "close", None)):
+                with contextlib.suppress(Exception):
+                    qw.close()
+            elif ael_mod is not None:
+                with contextlib.suppress(Exception):
+                    ael_mod.call.de_close_window(win)
+
+    def _delete_ads_branch_cell(self, lib_name: str, branch_cell: str) -> bool:
+        if not branch_cell:
+            return False
+        de = self.namespace.get("de")
+        de_app = self.namespace.get("de_app")
+        ael_mod = self.namespace.get("ael")
+
+        self._close_open_windows_for_cell(lib_name, branch_cell)
+        app = None
+        with contextlib.suppress(Exception):
+            app = QtWidgets.QApplication.instance()
+        if app is not None:
+            with contextlib.suppress(Exception):
+                app.processEvents()
+            time.sleep(0.05)
+            with contextlib.suppress(Exception):
+                app.processEvents()
+        gc.collect()
+
+        lib_obj = None
+        if de is not None and callable(getattr(de, "active_workspace", None)):
+            with contextlib.suppress(Exception):
+                ws = de.active_workspace()
+                if ws is not None and lib_name and callable(getattr(ws, "open_library", None)):
+                    lib_obj = ws.open_library(lib_name)
+
+        # Release any OA in-memory design handles retained by ADS after window close.
+        db_uu_mod = None
+        with contextlib.suppress(Exception):
+            from keysight.ads.de import db_uu as _db_uu
+
+            db_uu_mod = _db_uu
+        if (
+            lib_obj is not None
+            and db_uu_mod is not None
+            and callable(getattr(db_uu_mod, "open_design", None))
+        ):
+            view_names: list[str] = []
+            with contextlib.suppress(Exception):
+                cells_attr = getattr(lib_obj, "cells", None)
+                cell_obj = cells_attr[branch_cell] if cells_attr is not None else None
+                if cell_obj is not None:
+                    view_names = [
+                        str(getattr(v, "name", "") or "")
+                        for v in getattr(cell_obj, "views", ())
+                        if getattr(v, "is_design_view", True)
+                    ]
+            if not view_names:
+                view_names = ["layout", "schematic", "symbol"]
+            ro_mode = getattr(getattr(db_uu_mod, "DesignMode", None), "READ_ONLY", None)
+            for vname in [v for v in view_names if v]:
+                d_handle = None
+                with contextlib.suppress(Exception):
+                    target_cv = (
+                        f"{lib_name}:{branch_cell}:{vname}"
+                        if lib_name
+                        else f"{branch_cell}:{vname}"
+                    )
+                    d_handle = (
+                        db_uu_mod.open_design(target_cv, ro_mode)
+                        if ro_mode is not None
+                        else db_uu_mod.open_design(target_cv)
+                    )
+                    if callable(getattr(d_handle, "close_design", None)):
+                        d_handle.close_design()
+                d_handle = None
+            gc.collect()
+
+        if lib_obj is not None and callable(getattr(lib_obj, "delete_cell", None)):
+            lib_obj.delete_cell(str(branch_cell))
+            return True
+        if ael_mod is not None and lib_name:
+            ael_mod.call.de_delete_cell(lib_name, str(branch_cell))
+            return True
+        if de_app is not None:
+            raise RuntimeError(
+                f"ADS library handle unavailable to delete branch cell {branch_cell!r}"
+            )
+        return False
+
+    def _vnext_live_rollback(self, args: dict[str, Any]) -> dict[str, Any]:
+        if self.profile != "de":
+            raise RuntimeError("vnext_live_rollback requires the ADS DE profile")
+        patch_id = _required_text(args, "patch_id")
+        record = self._vnext_patch_journal.get(patch_id)
+        if record is None:
+            raise RuntimeError(f"ADS vNext live patch {patch_id!r} is not available for rollback")
+        expected_cv = record.get("cellview")
+        mode = record["rollback_mode"]
+        started = time.monotonic()
+        after_fp = None
+        restored = False
+
+        if mode == "delete_branch":
+            branch_cell = str(record.get("branch_cell") or "").strip()
+            lib_name = str(record.get("lib_name") or "").strip()
+            if not lib_name and expected_cv and ":" in str(expected_cv):
+                lib_name = str(expected_cv).split(":", 1)[0].strip()
+            self._verify_open_branch_fingerprint(
+                lib_name, branch_cell, record.get("post_fingerprint")
+            )
+            gc.collect()
+            restored = self._delete_ads_branch_cell(lib_name, branch_cell)
+        else:
+            if expected_cv:
+                design, _ = self._resolve_live_design(expected_cv, activate=True)
+            else:
+                design, _, _ = self._vnext_active_design_info()
+                if design is None:
+                    raise RuntimeError("No active ADS design available for rollback")
+
+            current_fp = compute_cellview_fingerprint(design)
+            if record.get("post_fingerprint") and current_fp != record["post_fingerprint"]:
+                raise RuntimeError(
+                    "ADS live rollback refused because the design changed after the patch"
+                )
+
+            if mode == "transaction":
+                design.undo()
+                after_fp = compute_cellview_fingerprint(design)
+                restored = bool(
+                    record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"]
+                )
+            elif mode == "revert_unsaved":
+                design.revert_design()
+                after_fp = compute_cellview_fingerprint(design)
+                restored = bool(
+                    record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"]
+                )
+            else:
+                raise RuntimeError(f"Unsupported rollback mode: {mode}")
+        elapsed_ms = round((time.monotonic() - started) * 1000, 3)
+
+        del self._vnext_patch_journal[patch_id]
+        return {
+            "rolled_back": True,
+            "patch_id": patch_id,
+            "rollback_mode": mode,
+            "elapsed_ms": elapsed_ms,
+            "fingerprint_restored": restored,
+            "pre_fingerprint": record.get("pre_fingerprint"),
+            "after_fingerprint": after_fp,
+        }
 
     def _native_execute(self, args: dict[str, Any]) -> dict[str, Any]:
         plan = validate_native_program(args.get("plan"))
@@ -548,28 +1161,54 @@ class _Runtime:
         design_from_window = getattr(de_app, "get_design_in_uu_from_window", None)
         if not callable(current_window) or not callable(design_from_window):
             raise RuntimeError("ADS current-design window APIs are unavailable")
+
+        def _cv_name(d: Any) -> str:
+            return ":".join(
+                str(getattr(d, name, "") or "") for name in ("lib_name", "cell_name", "view_name")
+            )
+
+        def _find_in_open_windows() -> Any | None:
+            find_by_type = getattr(de_app, "find_windows_by_type", None)
+            window_types = getattr(de_app, "WindowType", None)
+            if not callable(find_by_type) or window_types is None:
+                return None
+            for attr in ("LAYOUT_WINDOW", "SCHEMATIC_WINDOW", "SYMBOL_WINDOW"):
+                wt = getattr(window_types, attr, None)
+                if wt is None:
+                    continue
+                with contextlib.suppress(Exception):
+                    for win in find_by_type(wt) or ():
+                        cand = design_from_window(win)
+                        if cand is not None and _cv_name(cand) == expected_design:
+                            return cand
+            return None
+
         window = current_window()
         try:
             design = design_from_window(window) if window is not None else None
         except Exception:
             design = None
-        if design is None and activate:
-            ael = self.namespace.get("ael")
-            if ael is None:
-                raise RuntimeError("ADS AEL is required to activate the requested design")
-            design_context = ael.call.de_get_design_context_from_name(expected_design)
-            ael.call.de_bring_context_to_top_or_open_new_window(design_context)
-            window = current_window()
-            try:
-                design = design_from_window(window) if window is not None else None
-            except Exception:
-                design = None
+        if (design is None or _cv_name(design) != expected_design) and activate:
+            matched = _find_in_open_windows()
+            if matched is not None:
+                design = matched
+            else:
+                ael = self.namespace.get("ael")
+                if ael is None:
+                    raise RuntimeError("ADS AEL is required to activate the requested design")
+                design_context = ael.call.de_get_design_context_from_name(expected_design)
+                ael.call.de_bring_context_to_top_or_open_new_window(design_context)
+                matched = _find_in_open_windows()
+                if matched is not None:
+                    design = matched
+                else:
+                    window = current_window()
+                    with contextlib.suppress(Exception):
+                        design = design_from_window(window) if window is not None else None
         if design is None:
             raise RuntimeError("Activate one ADS design window before a live design operation")
 
-        actual_design = ":".join(
-            str(getattr(design, name, "") or "") for name in ("lib_name", "cell_name", "view_name")
-        )
+        actual_design = _cv_name(design)
         if actual_design != expected_design:
             raise RuntimeError(
                 f"Active ADS design mismatch: expected {expected_design}, got {actual_design or 'unknown'}"
@@ -623,7 +1262,7 @@ class _Runtime:
                     not isinstance(at, list)
                     or len(at) != 2
                     or not all(
-                        isinstance(value, (int, float)) and not isinstance(value, bool)
+                        isinstance(value, int | float) and not isinstance(value, bool)
                         for value in at
                     )
                 ):
@@ -642,7 +1281,7 @@ class _Runtime:
                 }
                 if "angle" in operation:
                     angle = operation["angle"]
-                    if not isinstance(angle, (int, float)) or isinstance(angle, bool):
+                    if not isinstance(angle, int | float) or isinstance(angle, bool):
                         raise ValueError(f"design.live_patch operation {index} angle is invalid")
                     entry["angle"] = angle
                 normalized.append(entry)
@@ -656,7 +1295,7 @@ class _Runtime:
                         not isinstance(point, list)
                         or len(point) != 2
                         or any(
-                            not isinstance(value, (int, float)) or isinstance(value, bool)
+                            not isinstance(value, int | float) or isinstance(value, bool)
                             for value in point
                         )
                         for point in points
@@ -1041,7 +1680,7 @@ class _Runtime:
             return {
                 "available": False,
                 "reason": "dds_inventory_failed",
-                "error": str(exc),
+                "error": str(exc) or f"{type(exc).__name__}: {exc!r}",
             }
         result: dict[str, Any] = {"available": True, "open_file_count": len(files)}
         if detail == "full":
@@ -1686,6 +2325,10 @@ class BridgeServer:
     def contexts(self) -> ContextRegistry:
         return self._runtime.contexts
 
+    @property
+    def staging(self) -> RemoteStagingQueue:
+        return self._runtime.staging
+
     def start(self) -> None:
         self._dispatcher.start()
         self._socket, self._port = self._bind()
@@ -1773,6 +2416,7 @@ class BridgeServer:
             "token": self._token,
             "slot": self.slot,
             "profile": self.profile,
+            "display": os.environ.get("DISPLAY"),
             "started_at": self._started_at,
             "ads_version": os.environ.get("HPEESOF_DIR", ""),
             "managed_session_id": os.environ.get("ADS_AGENT_MANAGED_SESSION_ID"),

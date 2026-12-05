@@ -55,7 +55,39 @@ def update_instances(instances: list[AdsInstance], default_id: str | None = None
 def select_instance(instance_id: str | None = None) -> AdsInstance:
     payload = load_config()
     instances = configured_instances(payload)
-    selected = instance_id or payload.get("default_instance_id")
+    if instance_id:
+        for instance in instances:
+            if instance.instance_id == instance_id:
+                return instance
+        candidate_path = Path(instance_id).expanduser()
+        if candidate_path.is_dir():
+            from .discovery import inspect_root
+
+            inspected = inspect_root(candidate_path)
+            if inspected is not None:
+                return inspected
+        raise ValueError(f"Unknown ADS instance: {instance_id}")
+
+    # Explicit HPEESOF_DIR bound on the process/connection takes precedence so
+    # multi-version switching and zero-setup fresh hosts work deterministically.
+    env_root = os.environ.get("HPEESOF_DIR", "").strip()
+    if env_root:
+        env_path = Path(env_root).expanduser()
+        if env_path.is_dir():
+            norm_env = os.path.normcase(str(env_path.resolve()))
+            for instance in instances:
+                try:
+                    if os.path.normcase(str(Path(instance.install_root).resolve())) == norm_env:
+                        return instance
+                except OSError:
+                    continue
+            from .discovery import inspect_root
+
+            inspected = inspect_root(env_path)
+            if inspected is not None:
+                return inspected
+
+    selected = payload.get("default_instance_id")
     if selected:
         for instance in instances:
             if instance.instance_id == selected:
@@ -64,6 +96,11 @@ def select_instance(instance_id: str | None = None) -> AdsInstance:
     if len(instances) == 1:
         return instances[0]
     if not instances:
+        from .discovery import discover
+
+        discovered = discover()
+        if discovered:
+            return discovered[0]
         raise ValueError("No ADS installations are configured. Run `ads-agent setup`.")
     raise ValueError(
         "Multiple ADS installations are configured. Pass --ads or run `ads-agent instances use`."

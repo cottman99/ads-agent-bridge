@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0a1 - 2026-12-04
+
+- Add vNext `inspect`, `live_patch`, and `copy_solve` execution paths supporting transaction/branch rollback, isolated schematic/Momentum simulation, and LIFO patch superseding.
+- Expose decoded OpenAccess workspace manifests (`design_manifest`) and `open_cellviews` in `eda.context`, and index `helpers.py` inside `sdk_docs`.
+- Emit immutable `[@eda:Sn ...]` handles and explicit `single` / `batch` / `none` (`Enter` / `Ctrl+Enter` / `+ Stage`) copy intents from the ADS selection popover.
+- Fix `nonlocal design` scoping in `_cleanup_on_failure` so validation-failure rollback invokes `undo` / `revert_design` reliably.
+- Require `eda-bridge-runtime>=0.3.0a1,<0.4`; upgrade Runtime and Bridge packages together.
+
 ## 0.2.0a2 - 2026-10-23
 
 - Copy readable Context JSON from the ADS selection plugin and accept older Base64 Contexts.
