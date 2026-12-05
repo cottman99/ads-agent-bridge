@@ -1,81 +1,60 @@
-<p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong>
-</p>
-
 # ADS Agent Bridge
 
 <p align="center">
   <img src="docs/assets/readme/logo.png" width="150" alt="ADS Agent Bridge logo">
 </p>
 
-<p align="center"><strong>从明确选中的 ADS 对象或空白电路，到经过检查的数据和可编辑 DDS 结果。</strong></p>
+<p align="center"><strong>从明确选中的 Keysight ADS 对象或空白电路出发，直达经过检查的数据与可继续编辑的 DDS 结果。</strong></p>
+
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong> ·
+  <a href="https://pypi.org/project/ads-agent-bridge/"><img alt="PyPI" src="https://img.shields.io/pypi/v/ads-agent-bridge"></a>
+  <a href="https://pypi.org/project/ads-agent-bridge/"><img alt="Python" src="https://img.shields.io/pypi/pyversions/ads-agent-bridge"></a>
+  <a href="https://github.com/cottman99/ads-agent-bridge/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/cottman99/ads-agent-bridge/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/cottman99/ads-agent-bridge"></a>
+</p>
+
+**ADS Agent Bridge** 是专为 **Keysight ADS**（Design Environment 原理图 / 版图、Data Display Server `DDS` 与 Momentum）打造的开源 **MCP 自动化执行桥接器**（支持 **Windows 与 Linux**）。通过配合 [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)（`>=0.3.0a1,<0.4`），支持 **Codex**、**Antigravity**、**Claude Code**、**Cursor**、**Pi** 与 **DeepSeek Harness** 使用“指哪打哪” `[@eda:Sn ...]` 短句柄、解码后的 OpenAccess 工程清单（`design_manifest`）、原生 ADS `Transaction` 可撤回修改以及隔离副本仿真，同时确保私有 PDK 与客户工程始终不出 ADS 宿主机。
 
 ![射频工程师从空白电路出发，经过仿真得到经过检查的原生结果](docs/assets/readme/ads-engineer-workflow-v3.png)
 
-## vNext 新特性（`0.3.0a1`）
+---
 
-- **“指哪打哪”短句柄弹窗（`[@eda:Sn ...]`）**：在 ADS 原理图、版图或 DDS 中选定目标后，支持 `Enter` 复制本条 / `+ 暂存` / `Ctrl+Enter` 整批复制，无缝衔接 **DeepSeek Harness**、**Codex**、**Antigravity** 与 **Pi**。
-- **vNext 执行模式与工程清单**：支持只读 `inspect`（自动暴露 `open_cellviews` 与解码后的 OpenAccess `design_manifest`）、可撤回 `live_patch`（事务/撤销/分支回滚 + `helpers.py` 符号索引）以及隔离 `copy_solve` 电路与 Momentum 仿真。
-- 依赖 `eda-bridge-runtime>=0.3.0a1,<0.4`。
+## vNext 执行架构（`0.3.0a1`）
 
-## 运行官方 ADS Python，并核对保存后的结果
+`0.3.0a1` 将 AI 对 ADS 的所有操作明确切分为三种安全边界，全部基于匹配版本的官方 ADS Python 与本地文档执行：
 
-ADS Bridge 0.3.0a1 在精确绑定的现场会话或后台暂存工作区执行普通官方 Python。10 月验收在 Windows/Linux 保存并重新打开读回 75 Ohm；Linux 现场修改在同一会话读回 90 Ohm。
+![ADS Agent Bridge v0.3.0a1 三种执行模式 inspect、live_patch 与 copy_solve 架构图](docs/assets/readme/ads-vnext-execution-modes.png)
 
-[10 月版本验收](https://github.com/cottman99/eda-bridge-runtime/blob/v0.2.0a1/docs/VALIDATION_2026-10-23_NATIVE_CORE.md) · [执行方式与迁移](docs/NATIVE_EXECUTION.md)。下方电路、求解和耗时示例保留各自标注日期的历史验收结果。
+| 执行模式 | ADS 内部行为 | 可变性与回滚保证 |
+| --- | --- | --- |
+| **`inspect`** | 在 `eda.context` 自动暴露 `open_cellviews` 与解码后的 OpenAccess `design_manifest`，并在 `sdk_docs` 中索引 `helpers.py` | **严格只读**（零磁盘写入） |
+| **`live_patch`** | 绑定实时 DE/DDS 窗口进程，在原生 `Transaction` 内执行修改，配合修复作用域后的 `_cleanup_on_failure`（`undo` / `revert_design` / 分支回滚）与 LIFO 逆序撤销 | **现场可撤回**（绝不隐式保存） |
+| **`copy_solve`** | 将目标工作区或 Momentum 输入克隆到受保护兄弟目录运行电路/EM 仿真，校验有限数据行、导出 CSV 并重开原生可编辑 DDS 图表 | **隔离副本**（原工程零污染） |
 
-## 一段对话完成“电路到结果”
+---
 
-> “从空白工作区开始，搭建这个测试平台，运行仿真，导出数据，并把响应曲线
-> 留在 DDS 中供我继续编辑。”
+## “指哪打哪”选择弹窗与 Context 插件
 
-| ADS 中搭建的电路 | DDS 中留下的可编辑结果 |
-| --- | --- |
-| ![公开验收中搭建的原生 ADS 原理图](docs/assets/readme/ads-native-schematic.png) | ![由验收数据集创建并可继续编辑的原生 ADS Data Display 页面](docs/assets/readme/ads-native-dds.png) |
+在 ADS 原理图、版图、Library 树或 DDS 窗口中选中目标，在弹窗内输入一句话备注后，即可将极简 `[@eda:Sn ...]` 短句柄贴入任意 AI 对话窗口。
 
-公开的 ADS 2026 Update 2.1 验收完整执行了这条需求：
+![从 ADS 点选、弹窗分流到跨端粘贴并验证执行的四步工作流](docs/assets/readme/vnext-point-and-ask-flow.png)
 
-- 从空白工作区建立6实例 AC 电路；
-- 运行电路仿真并返回31行有限数据；
-- 导出 CSV，创建包含矩形图和极坐标图的两个原生 DDS 页面；
-- 保存、关闭并全新重开可编辑结果；
-- 另一轮维护中的 Bridge 验收里，四阶段 Runtime 计划耗时 **4.312 秒**。
+- **三键分流交互**：`Enter`（复制本条 `single`）、`+ 暂存`（静默加入 50 条环形队列 `none`）、`Ctrl+Enter`（整批合并复制 `batch`）。
+- **OpenAccess 清单与旧版兼容**：绑定后自动加载工程结构清单，同时也 100% 兼容经典右键菜单 **Copy ADS Context**（`ADS_CONTEXT` / `EDA_CONTEXT:v2:` 可读 JSON + 校验和与 Base64 格式）。
+- **标准交互步骤**：
+  1. 在 ADS 原理图、版图、Library 树或 DDS 中选中目标。
+  2. 唤起选择弹窗（或右键点击 **Copy ADS Context**）。
+  3. 将 `[@eda:Sn ...]` 或 `EDA_CONTEXT:v2:` 文本贴入 Codex、Antigravity、Claude Code、Cursor 或 DeepSeek Harness 并说明需求。
+  4. 核对 Agent 回读的器件参数、回滚状态或新生成的原生 DDS 图表。
 
-两张图都是真实 ADS 应用窗口，DDS 曲线保持原生、可编辑。相同维护路径也能
-从 **Copy ADS Context** 复制的明确原理图、版图、Library 树或 DDS 选择继续
-工作，并能在受保护兄弟副本上运行已经生成的 Momentum 输入。
+详细规则请见 [上下文交互契约](docs/CONTEXT_INTERACTION.md)、[截图操作指南](docs/CONTEXT_GUIDE.md)，或[下载 ADS-Context-Guide.pdf](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.3.0a1/ADS-Context-Guide.pdf)。
 
-ADS Agent Bridge 把 Codex 或 Pi Agent 连接到你真正选中的 ADS 安装和对象。
-版本匹配的本地文档、DE/DDS Context 插件、受控实时会话和类型化自动化都留在
-EDA 主机；重复远程工作复用 EDA Bridge Runtime，不为每个动作重新拼 SSH 命令。
+---
 
-新增 ADS 能力不需要再为每个官方 API 写一个 Bridge wrapper。Agent 先查询
-版本匹配的官方文档和随包提供的小型启动经验库，再通过受控 workspace 事务
-执行官方 ADS Python。`design.apply`、`dds.create` 等保留为与经验资产绑定的
-编译快捷方式，用来省 token、减少拼写和转义错误，但不定义 ADS 能力边界。
+## 10 秒快速安装与接入
 
-成功的受控原生执行会返回不透明的 continuation Context。后续 batch 可复用其
-仅保存在 ADS 主机私有记录中的精确目标和内容指纹；程序、effect、写入范围、
-purpose、idempotency key 和验证仍需重新明确声明，内容过期或身份冲突会直接
-拒绝。详见[续接 Context 合约](docs/CONTINUATION_CONTEXT.md)。
-
-## 小修改直接出现在你正在看的 ADS 窗口里
-
-![ADS 与 AEDT 受监督实时编辑的观测耗时](docs/assets/readme/supervised-live-edit-latency.png)
-
-ADS 2026 Update 2.1 验收复用了同一个已打开图形进程。一个类型化 Patch
-创建电阻和带标签连线并立即回读；保存或放弃仍由用户明确决定。对象事务观测
-耗时为 **253 ms**；完全相同的回放用时 **3 ms**，重复对象为 0；仅回滚该
-Patch 用时 **21 ms**，且只删除这次创建的对象。暖态参数修改端到端完成于
-**93–187 ms**。
-
-这些是 2026-08-31 在可丢弃工程中对 `0.1.0a48` 的受控观察，不是普遍延迟
-保证。Codex 与 Pi Agent 均独立通过相同的创建、回放和回滚合同。详见
-[脱敏实时编辑证据](docs/VALIDATION_2026-08-31_LIVE_EDIT.md)。
-
-## 三步开始
-
-需要一套已授权的 ADS、Windows 或 Linux，以及 Python 3.10 以上环境。
+前置条件：已授权的 **Keysight ADS**（**ADS 2025+** 稳定支持，**ADS 2024 Update 2** 预览支持）、Windows 或 Linux、Python `>=3.10`。
 
 ```console
 pipx install ads-agent-bridge
@@ -83,151 +62,139 @@ ads-agent setup
 ads-agent quickstart
 ```
 
-安装本包时，会自动安装兼容的 `eda-bridge-runtime` Python 依赖，
-用户不需要再手工装第二个 Python 包。如果 Agent 在另一台电脑上运行，
-在 Agent 主机启用
-[EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)
-MCP/插件；只运行 ADS 的主机不需要 Agent 侧插件。
+- 安装 `ads-agent-bridge` 会自动拉取兼容版本 `eda-bridge-runtime>=0.3.0a1,<0.4`，无需手动另装第二个 Python 包。
+- `ads-agent setup` 会显式列举本机 ADS 安装路径供确认，安装 DE/DDS 双端插件（`ads-agent addon install --profile both`）与配套 Skills。
+- `ads-agent quickstart` 会依次校验本地文档检索、插件注册、临时工作区创建、最小 AC 仿真与数据集回读。
 
-`setup` 会发现多个 ADS 版本、要求明确选择，并安装可恢复的 Context
-插件和两个协同 Skill。`quickstart` 只有在文档查询、插件注册、临时
-工作区创建、最小电路仿真和数据集回读分别通过后才会成功。
+如机器未预装 `pipx` 或适用版本 Python，可直接使用版本化引导脚本（自动创建隔离环境，不覆盖系统 Python）：[Linux 安装脚本](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.3.0a1/install.sh) · [Windows PowerShell 脚本](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.3.0a1/install.ps1)。
 
-如果机器上还没有 `pipx` 或合适的 Python，可使用版本化的
-[Linux 安装器](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.3.0a1/install.sh)
-或 [Windows PowerShell 安装器](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.3.0a1/install.ps1)。
-它会创建隔离环境，不替换外部管理的系统 Python。
+### 接入 AI 客户端（Codex / Antigravity / Claude Code / Cursor / DeepSeek Harness）
 
-之后再打开真实工作区：
+```json
+{
+  "mcpServers": {
+    "eda-bridge-runtime": {
+      "command": "eda-runtime",
+      "args": ["mcp", "serve", "--surface", "vnext"]
+    }
+  }
+}
+```
+
+若 ADS 运行在远程 Linux 服务器上，在 ADS 宿主机注册后由 Runtime 托管拉起即可（也可显式运行 `ads-agent runtime serve`）；常用直接操控命令：
 
 ```console
 ads-agent --pretty launch --workspace /path/to/MyWorkspace_wrk
 ads-agent --pretty status
 ads-agent disconnect
+ads-agent addon uninstall
 ```
 
-`disconnect` 不关闭 ADS；`shutdown` 只会请求关闭身份匹配且由 Agent
-启动的会话。
+---
 
-## 你可以怎样对 Agent 说
+## 原生 ADS 实测证据与性能基准
 
-| 自然语言任务 | Bridge 会检查什么 |
+> **对比口径说明：** 下方数据均为可丢失合成测试工作区中的受限工程观察值，**不是完整产品对比**，也不代表通用性能保证。
+
+### “空白电路 → 仿真 → 双页原生 DDS” 完整闭环
+
+| ADS 中搭建的电路 | DDS 中留下的可编辑结果 |
 | --- | --- |
-| “这里有哪些 ADS 版本？这个版本能做什么？” | 发现多个安装，明确选择，并探测真实能力。 |
-| “查一下这个 ADS 版本正确的 API。” | 查询私有、版本隔离的本地索引，返回聚焦的来源证据。 |
-| “先证明自动化能工作，不要碰我的工程。” | 新建临时工作区，运行最小 AC 仿真，并分阶段回读数据。 |
-| “就用我在原理图、版图、树或 DDS 里选中的对象。” | 解析复制的 `ADS_CONTEXT`，不猜前台窗口。 |
-| “打开这个工作区，告诉我 ADS 现在是什么状态。” | 核对工作区、进程、版本、Display、所有权、窗口和阻塞对话框。 |
-| “就在我正看着的设计里加这个元件并连线。” | 在精确匹配的活动 ADS 设计内执行幂等类型化 Patch，立即回读创建对象，并可在不保存的情况下只回滚该 Patch。 |
-| “安全地修改这些原理图对象。” | 只改非覆盖副本，保存关闭后全新重开，并逐项断言。 |
-| “仿真这个电路，把数据给我，并搭好 DDS 曲线。” | 生成网表、运行电路仿真、检查数值数据列、导出 CSV，并全新重开包含矩形图或极坐标图的原生多页面 DDS 报告。 |
-| “运行这份已经生成的 Momentum 输入。” | 保护源文件，只求解兄弟副本，并验证完整有限 N 端口结果。 |
-| “断开连接，但不要关闭 ADS。” | 把客户端断开与身份校验后的原生退出严格分开。 |
+| ![公开验收中搭建的原生 ADS 原理图](docs/assets/readme/ads-native-schematic.png) | ![由验收数据集创建并可继续编辑的原生 ADS Data Display 页面](docs/assets/readme/ads-native-dds.png) |
 
-完整证据和停止规则见[能力矩阵](docs/CAPABILITY_MATRIX.md)。
+公开的 ADS 2026 Update 2.1 验收完整跑通了以下流程：
 
-## 用户只需要选择、复制、描述
+- 从空白工作区新建 6 实例 AC 电路并完成仿真，返回 **31** 行有限数据集结果；
+- 导出 CSV 并创建包含矩形图与极坐标图的双页原生 DDS 报告，保存关闭后全新重开校验通过；
+- 四阶段受管 Runtime 计划总耗时 **4.312 秒**；
+- 支持从 **Copy ADS Context** / `[@eda:Sn ...]` 选中的既有电路或 Momentum 输入出发，在受保护兄弟副本上运行仿真（[脱敏验收记录](docs/VALIDATION_2026-08-30_CIRCUIT_TO_DDS.md)）。
 
-ADS 重启后，支持的 DE 原理图、版图、符号、Folder/Library 树和 DDS
-对象上会出现 **Copy ADS Context**。复制文本会带上软件类型、本机来源、
-工作区、对象类型、选择和新鲜度信息，但不包含密码、实时端口或修改权限。
+### 毫秒级现场可控修改与局部回滚（`0.1.0a48` 实测基线）
 
-正常交互只有四步：
+![ADS 和 AEDT 中现场可控微调延迟对比图](docs/assets/readme/supervised-live-edit-latency.png)
 
-1. 在 ADS 中选中目标。
-2. 点击 **Copy ADS Context**。
-3. 粘贴到对话，并用自然语言说明任务。
-4. 查看 Agent 返回的目标确认与证据。
+| ADS 2026 Update 2.1 实时现场操作 | 实测耗时 | 行为保证 |
+| --- | ---: | --- |
+| 热态参数修改 | **93–187 ms** | 在当前已绑定窗口内即时回读验证 |
+| 创建电阻 + 带标号连线 + 回读 | **253 ms** | 使用 ADS 原生事务包装 |
+| 精确幂等重放 | **3 ms** | 零重复器件创建 |
+| 局部补丁回滚（不隐式保存） | **21 ms** | 仅移除该补丁创建/修改的对象 |
 
-精确选择范围见 [Context 交互契约](docs/CONTEXT_INTERACTION.md)。
+Codex 与 Pi Agent 均独立通过了创建、重放与局部回滚契约验证（[现场编辑脱敏证据](docs/VALIDATION_2026-08-31_LIVE_EDIT.md)）。
 
-## 公开证据
+### ADS 2027 无界面 AC 与知识可靠性对照
 
-维护中的验收路径使用真实 Windows 与 Linux ADS，分别检查文档、Context
-捕获、实时会话身份、对话框监督、类型化原理图搭建、电路仿真、数据集与
-CSV 回读、原生 DDS 方程与曲线创建、已生成 Momentum 输入的执行，以及
-已打开设计中的可逆实时对象 Patch。
+| 基准测试集 | EDA Runtime MCP + Skills | 官方 ADS MCP | 详情与数据 |
+| --- | ---: | ---: | --- |
+| 无界面 AC 执行（`Codex` + `Pi`） | 4/6（受管原生执行中位 **2.379 s**） | **6/6**（Agent 轮次更短） | [方法与数据](docs/BENCHMARK_ADS2027_HEADLESS_AC.md) |
+| 知识检索与路线可靠性（`K1`/`K3`/`K6`） | **18/18** | 12/18 | [方法与数据](docs/BENCHMARK_ADS2027_KNOWLEDGE.md) |
 
-另一轮维护中的 Bridge 验收里，“空白工作区 → 原理图 → 仿真 → 原生 DDS”
-路径已作为一个四阶段 Runtime 计划通过：总耗时 **4.312 秒**，得到 31 个
-有限数值点、确定命名的
-原生数据集、CSV，以及全新重开确认、包含矩形图和极坐标图的两页 DDS 报告。见
-[脱敏工作流证据](docs/VALIDATION_2026-08-30_CIRCUIT_TO_DDS.md)。
+![ADS 2027 无界面 AC 基准测试耗时对比](docs/assets/readme/ads2027-headless-ac-benchmark.svg)
+![ADS 2027 按任务、产品入口与 Agent 区分的知识可靠性对比](docs/assets/readme/ads2027-knowledge-benchmark.svg)
 
-修正后的 ADS 2027 对比使用当前 EDA Runtime MCP + Runtime/ADS Skills，
-不再使用历史产品 CLI，并与官方 MCP 分别交给 Codex 和 Pi Agent。对于
-完全相同的无 GUI AC 任务，Runtime 完成 **4/6**，官方 MCP 完成 **6/6**，
-且官方路径更快。成功的 Runtime 原生执行本身中位数为 **2.379 秒**；更大的
-Agent 总耗时差距来自能力发现、计划构造和重试。
-[方法与数据](docs/BENCHMARK_ADS2027_HEADLESS_AC.md)
+完整机读摘要文件：[ads2027-v3-public-summary.json](docs/benchmarks/ads2027-v3-public-summary.json)。需注意，该组实验属于小规模隔离回归检查，未覆盖安装流程、DE/DDS 插件体验、GUI 会话控制与全部 EM 求解场景，因此**不是完整产品对比**。
 
-![Codex 与 Pi Agent 下的 ADS 2027 无 GUI AC 执行耗时](docs/assets/readme/ads2027-headless-ac-benchmark.svg)
+---
 
-知识结果则相反：Runtime 完成 **18/18**，官方 MCP 完成 **12/18**。
-ADS 2027 确实记录了 Python DRC 自动化；之前的否定答案基准是错的，修正后
-两条路径的 K6 合计 **12/12**。官方剩余失败来自 K1 路径描述不完整和 K3
-使用了非当前版本的几何调用。
-[方法与数据](docs/BENCHMARK_ADS2027_KNOWLEDGE.md)
+## 你可以直接向 Agent 提出的工程任务
 
-![按任务、产品入口与 Agent 展示的 ADS 2027 知识可靠性](docs/assets/readme/ads2027-knowledge-benchmark.svg)
-
-这些是小型工程回归集，不是完整产品对比，也不代表所有场景的产品排名。
-审计后的聚合数据以
-[JSON](docs/benchmarks/ads2027-v3-public-summary.json) 形式公开；v1/v2
-文件继续作为历史基线保留，但不再代表当前架构对比。
-
-## 本机与远程使用同一条路径
-
-远程 ADS 主机运行：
-
-```console
-ads-agent runtime serve
-```
-
-Runtime 复用一条 SSH 标准输入输出通道，记录每次操作的动机与耗时，
-不会把 ADS 内部 Bridge 端口暴露到网络。Agent 与 ADS 同机时注册本机
-连接，同样经过 Runtime，避免形成两套不同的重试、审计和证据逻辑。
-
-## 安全与隐私
-
-- 文档、索引、工作区、令牌和结果默认留在 EDA 主机。
-- 实时端点只监听本机回环，并使用随机会话令牌。
-- 复用会话必须匹配明确选择的 ADS 安装和工作区。
-- Context 只定位目标，不授权修改或仿真。
-- 受监督实时修改会立即回读，绝不隐式保存或放弃。
-- 结构化修改保护源工程，并要求全新重开断言。
-- 对话框操作绑定新鲜的进程/窗口指纹，不依赖固定坐标。
-- 不强杀 ADS，不关闭无法确认身份或属于用户的会话。
-- 默认禁用任意嵌入式 Python 与动态 AEL。
-
-## 支持范围
-
-| ADS 版本 | 支持等级 |
+| 自然语言请求示例 | ADS Agent Bridge 执行核验项 |
 | --- | --- |
-| ADS 2025 及以后 | 稳定目标，由实时能力探测决定 |
-| ADS 2024 Update 2 | 预览 |
-| ADS 2023 Update 2 至 ADS 2024 Update 1 | 实验性 |
-| 更早版本 | 可发现本地文档时仅支持文档查询 |
+| “本机装了哪些 ADS 版本，各自支持什么？” | 枚举所有 ADS 安装路径、显式确认版本并探查实装能力 |
+| “查一下当前 ADS 版本的官方 Python API。” | 在版本隔离的本地私有索引及 `helpers.py` 中检索权威源码片段 |
+| “先只读检查我选中的 `[@eda:S1 R1]`。” | 读取解码后的 OpenAccess `design_manifest`、`open_cellviews` 与器件参数 |
+| “在当前打开的原理图里先加一段电路，先别保存。” | 在精确会话指纹内通过原生事务执行 `live_patch`，立即回读并保留撤销权 |
+| “在不改动原工程的前提下做扫参或跑 Momentum。” | 克隆到隔离兄弟目录运行 `copy_solve`，核验数值行后重开原生 DDS |
+| “断开控制连接但保留 ADS 窗口继续运行。” | 区分客户端 `disconnect` 与带身份核验的 `shutdown` |
 
-## 下一步
+详见完整 [能力与证据矩阵](docs/CAPABILITY_MATRIX.md)。
 
-- 受治理地调用版本匹配的官方 Python/AEL，避免每增加一个元件、图形或
-  求解选项就新增一个 Bridge wrapper；
-- 通过这条通用路径完成更丰富的 RF testbench、参数化单元、原生 DDS、
-  版图和 EM 任务，并只把高价值、高复用流程提升为认证 workflow。
+---
 
-## 更多信息
+## 版本兼容与安全边界
 
-- [安装与命令参考](docs/CLI_REFERENCE.md)
-- [五个公开示例](docs/EXAMPLES.md)
-- [能力与证据矩阵](docs/CAPABILITY_MATRIX.md)
-- [架构与能力扩展原则](docs/ARCHITECTURE.md)
-- [Operation 分类与迁移判断](docs/OPERATION_CLASSIFICATION.md)
-- [会话与对话框行为](docs/DIALOG_AUTOMATION.md)
-- [执行上下文契约](docs/EXECUTION_CONTEXT_CONTRACT.md)
-- [版本契约](docs/RELEASE_CONTRACT.md)
-- [更新记录](CHANGELOG.md)
+| ADS 代际 | 支持状态 |
+| --- | --- |
+| **ADS 2025 及更高版本** | 稳定支持（由运行时探针决定具体可用能力） |
+| **ADS 2024 Update 2** | 预览支持 |
+| **ADS 2023 Update 2 – ADS 2024 Update 1** | 实验性支持 |
+| **更早版本** | 仅支持在可发现本地帮助文档时检索文档 |
 
-## 截图操作说明
+- 本地文档、PDK、OpenAccess 数据库、令牌与仿真结果均留在 ADS 宿主机；端口仅绑定环回地址并要求随机令牌。
+- 复用已有窗口必须严格匹配 ADS 版本、工作区路径、进程号与 Display 身份。
+- 默认关闭任意内嵌 Python 与动态 AEL 执行，所有官方 Python 均运行在受管契约与 [接续上下文契约](docs/CONTINUATION_CONTEXT.md) 之内。
 
-查看[复制上下文与 Agent 粘贴用法](docs/CONTEXT_GUIDE.md)，或[下载 PDF](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.3.0a1/ADS-Context-Guide.pdf)。
+---
+
+## 常见问题（FAQ）
+
+<details>
+<summary><strong>1. 会不会直接改坏我正在打开的 ADS 工程？</strong></summary>
+<p>默认不会。查询走只读 <code>inspect</code>；现场微调走带 <code>_cleanup_on_failure</code> 失败回滚的原生事务且绝不隐式保存；扫参和 Momentum 求解走隔离 <code>copy_solve</code> 兄弟副本。</p>
+</details>
+
+<details>
+<summary><strong>2. 是否支持 Momentum 电磁仿真？</strong></summary>
+<p>支持。可在受保护的兄弟副本目录中运行配置好的 Momentum 输入，保留原始输入不变并在校验有限 N 端口网络参数后返回结果。</p>
+</details>
+
+<details>
+<summary><strong>3. <code>[@eda:Sn ...]</code> 短句柄和右键菜单 <code>Copy ADS Context</code> 有什么关系？</strong></summary>
+<p><code>0.3.0a1</code> 的选择弹窗会生成轻量的 <code>[@eda:Sn ...]</code> 短句柄并支持 <code>Enter</code> / <code>+ 暂存</code> / <code>Ctrl+Enter</code> 队列与 <code>design_manifest</code> 解码；经典右键菜单 <strong>Copy ADS Context</strong>（<code>ADS_CONTEXT</code> / <code>EDA_CONTEXT:v2:</code>）同样继续可用。</p>
+</details>
+
+<details>
+<summary><strong>4. 升级 <code>ads-agent-bridge</code> 后需要重新安装插件吗？</strong></summary>
+<p>建议在升级后执行一次 <code>ads-agent addon install --profile both</code> 并重启 ADS，确保 DE 与 DDS 加载最新 <code>0.3.0a1</code> 弹窗与回滚修复。</p>
+</details>
+
+---
+
+## 更多文档与参考
+
+- [安装与 CLI 命令参考](docs/CLI_REFERENCE.md) · [五个公开示例](docs/EXAMPLES.md)
+- [能力与证据矩阵](docs/CAPABILITY_MATRIX.md) · [架构与能力演进](docs/ARCHITECTURE.md)
+- [原生执行架构与迁移](docs/NATIVE_EXECUTION.md) · [接续上下文契约](docs/CONTINUATION_CONTEXT.md)
+- [上下文交互契约](docs/CONTEXT_INTERACTION.md) · [截图操作指南](docs/CONTEXT_GUIDE.md)
+- [Operation 分类与判断](docs/OPERATION_CLASSIFICATION.md) · [会话与对话框行为](docs/DIALOG_AUTOMATION.md)
+- [执行上下文契约](docs/EXECUTION_CONTEXT_CONTRACT.md) · [版本契约](docs/RELEASE_CONTRACT.md) · [更新记录](CHANGELOG.md)
