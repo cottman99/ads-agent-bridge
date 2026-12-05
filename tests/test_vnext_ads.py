@@ -498,9 +498,6 @@ def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkey
         ),
     )
     monkeypatch.setattr(
-        "ads_agent_bridge.runtime_adapter.workspace_fingerprint", lambda _p: "b" * 64
-    )
-    monkeypatch.setattr(
         "ads_agent_bridge.runtime_adapter.execute_native_program",
         lambda plan, **_kw: (
             captured_plans.append(plan)
@@ -528,7 +525,10 @@ def test_ads_copy_solve_resource_keys_budget_and_progress(tmp_path: Path, monkey
     assert captured_plans[0]["limits"]["stall_timeout_seconds"] == 600
     assert captured_plans[0]["scope"]["artifacts"] == ["summary.json"]
     assert len(captured_plans[0]["scope"]["write_paths"]) == 2
-    assert captured_plans[0]["scope"]["write_paths"][1].endswith("_patch_ads_budget_artifacts")
+    assert "isolated_runs" in captured_plans[0]["scope"]["write_paths"][0]
+    assert captured_plans[0]["scope"]["write_paths"][1].endswith("artifacts")
+    assert captured_plans[0]["transaction"]["promotion"] == "direct"
+    assert captured_plans[0]["validation"]["program"] is None
 
     p_sp = _parse_ads_progress("Running hpeesofsim SP1 75.0%\n", "", "run")
     assert p_sp["phase"] == "simulating"
@@ -648,3 +648,130 @@ def test_sdk_docs_indexes_ads_helpers_and_context_manifest_scan(tmp_path: Path) 
     assert manifest["cellviews"] == ["sample_lib:Amp:layout", "sample_lib:Amp:schematic"]
     assert manifest["open_cellviews"] == ["sample_lib:Amp:schematic"]
     assert manifest["truncated"] is False
+
+
+def test_read_only_server_dispatch_allows_empty_admission_ticket() -> None:
+    design = _FakeDesign()
+    rt = _Runtime("de", "ro_empty_adm")
+    rt.namespace["de"] = SimpleNamespace(
+        workspace_is_open=lambda: True,
+        active_workspace=lambda: SimpleNamespace(path="/tmp/fake_wrk"),
+        db=SimpleNamespace(Transaction=_FakeTransaction),
+    )
+    rt.namespace["de_app"] = SimpleNamespace(
+        current_window=lambda: object(),
+        get_design_in_uu_from_window=lambda win: design,
+    )
+    empty_admission = {"store": "/tmp/ledger.sqlite3", "leases": []}
+    info = rt._dispatch("session_info", {"admission": empty_admission})
+    assert info["workspace"].endswith("fake_wrk")
+
+    insp = rt._dispatch(
+        "eda.inspect",
+        {
+            "code": "result = {'r': context['design'].instances['R1'].parameters['R'].value}",
+            "admission": empty_admission,
+        },
+    )
+    assert insp["result"] == {"r": "50 Ohm"}
+
+
+def test_live_patch_accepts_normal_validate_dict_without_status_passed() -> None:
+    design = _FakeDesign()
+    rt = _Runtime("de", "flex_val")
+    rt.namespace["de"] = SimpleNamespace(
+        workspace_is_open=lambda: True,
+        active_workspace=lambda: SimpleNamespace(path="/tmp/fake_wrk"),
+        db=SimpleNamespace(Transaction=_FakeTransaction),
+    )
+    rt.namespace["de_app"] = SimpleNamespace(
+        current_window=lambda: object(),
+        get_design_in_uu_from_window=lambda win: design,
+    )
+    res = rt._eda_live_run(
+        {
+            "mode": "live_patch",
+            "code": (
+                "def run(api, context):\n"
+                "    context['design'].instances['R1'].parameters['R'].value = '68 Ohm'\n"
+                "    return {'r': '68 Ohm'}\n"
+            ),
+            "validate_code": (
+                "def validate(api, context):\n"
+                "    return {'checked': True, 'r': context['design'].instances['R1'].parameters['R'].value}\n"
+            ),
+            "patch_id": "p_flex_val",
+        }
+    )
+    assert res["result"] == {"r": "68 Ohm"}
+    assert res["validation_result"] == {"checked": True, "r": "68 Ohm"}
+    assert design.instances["R1"].parameters["R"].value == "68 Ohm"
+
+
+def test_ads_background_in_place_skips_copy_and_double_launch(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    from ads_agent_bridge import native_program
+    from ads_agent_bridge.runtime_adapter import build_runtime
+
+    ws = tmp_path / "live_wrk"
+    ws.mkdir()
+    (ws / "workspace.ads").write_text("", encoding="utf-8")
+    monkeypatch.setenv("ADS_AGENT_HOME", str(tmp_path / "agent_home"))
+    monkeypatch.setattr(
+        "ads_agent_bridge.runtime_adapter.select_instance",
+        lambda _i=None: SimpleNamespace(
+            instance_id="ads2027", product_version="ADS 2027", year=2027
+        ),
+    )
+    monkeypatch.setattr(
+        native_program,
+        "select_instance",
+        lambda _i=None: SimpleNamespace(
+            instance_id="ads2027",
+            product_version="ADS 2027",
+            year=2027,
+            python_executable=sys.executable,
+            install_root=str(tmp_path),
+        ),
+    )
+    monkeypatch.setattr(
+        shutil,
+        "copytree",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("copytree must not run in-place")),
+    )
+    monkeypatch.setattr(
+        native_program,
+        "workspace_fingerprint",
+        lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("workspace_fingerprint must not run when source_fingerprints is empty")
+        ),
+    )
+    worker_calls: list[dict] = []
+
+    def _fake_run_program(*, context, **_kw):
+        worker_calls.append(dict(context))
+        art_dir = Path(context["artifact_root"])
+        art_dir.mkdir(parents=True, exist_ok=True)
+        return {"s21_db": 12.3}
+
+    monkeypatch.setattr(native_program, "_run_program", _fake_run_program)
+
+    rt = build_runtime(tmp_path / "ledger.sqlite3")
+    req = RequestEnvelope(
+        target={"eda": "ads", "workspace_or_project": str(ws)},
+        operation="eda.copy_solve",
+        payload={
+            "patch_id": "patch_bg_inplace",
+            "isolate_copy": False,
+            "code": "def run(api, context):\n    return {'s21_db': 12.3}\n",
+        },
+        idempotency_key="ads-bg-inplace-1",
+    )
+    resp = rt.execute(req)
+    assert resp.ok is True
+    assert resp.data["in_place"] is True
+    assert resp.data["workspace"] == str(ws.resolve())
+    assert len(worker_calls) == 1
+    assert worker_calls[0]["workspace"] == str(ws.resolve())
+    assert not any(p.name.startswith("live_wrk_patch_") for p in tmp_path.iterdir())

@@ -165,11 +165,21 @@ def _validate_ads_plan(value: Any) -> dict[str, Any]:
         raise ValueError("ADS native program runtime and profile do not match")
     if not selectors.get("version"):
         raise ValueError("ADS native program requires an exact version selector")
-    expected_writes = 0 if plan["effect"] == "observe" else 1 + bool(scope["artifacts"])
+    tx = plan["transaction"]
+    in_place = plan["effect"] == "mutate" and tx.get("strategy") == "in_place"
+    if in_place:
+        expected_writes = 1 if scope["artifacts"] else 0
+    else:
+        expected_writes = 0 if plan["effect"] == "observe" else 1 + bool(scope["artifacts"])
     if len(scope["write_paths"]) != expected_writes:
         raise ValueError("ADS native program write scope does not match effect and artifacts")
     source = str(Path(scope["read_paths"][0]).expanduser().resolve())
-    if plan["effect"] == "mutate" and source not in plan["transaction"]["source_fingerprints"]:
+    if (
+        plan["effect"] == "mutate"
+        and not in_place
+        and tx.get("promotion") == "on_validation"
+        and source not in tx["source_fingerprints"]
+    ):
         raise ValueError("ADS staged mutation requires the workspace fingerprint")
     return plan
 
@@ -287,6 +297,18 @@ def _run_program(
     return result
 
 
+def _validation_failed(val: Any) -> bool:
+    if val is False:
+        return True
+    if isinstance(val, dict):
+        if val.get("ok") is False:
+            return True
+        status = str(val.get("status") or "").strip().lower()
+        if status in {"failed", "error", "invalid"}:
+            return True
+    return False
+
+
 def execute_native_program(
     value: Any,
     *,
@@ -296,22 +318,37 @@ def execute_native_program(
 ) -> dict[str, Any]:
     native_started = time.monotonic()
     plan = _validate_ads_plan(value)
-    assert_admission(admission or {})
+    if isinstance(admission, dict) and admission.get("leases"):
+        assert_admission(admission)
     scope = plan["scope"]
     selectors = scope["selectors"]
     source = Path(scope["read_paths"][0]).expanduser().resolve()
     if not source.is_dir():
         raise FileNotFoundError("ADS native program source workspace does not exist")
     effect = plan["effect"]
-    output = Path(scope["write_paths"][0]).expanduser().resolve() if effect == "mutate" else None
-    if output is not None and (output == source or output.parent != source.parent):
-        raise ValueError("ADS native program output must be a distinct sibling workspace")
-    final_artifacts = (
-        Path(scope["write_paths"][1]).expanduser().resolve() if scope["artifacts"] else None
-    )
-    for target in (output, final_artifacts):
-        if target is not None and target.exists():
-            raise FileExistsError("ADS native program refuses to overwrite output or artifacts")
+    tx = plan["transaction"]
+    strategy = str(tx.get("strategy") or "adapter_staging")
+    in_place = effect == "mutate" and strategy == "in_place"
+
+    if in_place:
+        output: Path | None = None
+        final_artifacts = (
+            Path(scope["write_paths"][0]).expanduser().resolve() if scope["write_paths"] else None
+        )
+    else:
+        output = (
+            Path(scope["write_paths"][0]).expanduser().resolve() if effect == "mutate" else None
+        )
+        if output is not None and output == source:
+            raise ValueError("ADS native program isolated output must differ from source workspace")
+        final_artifacts = (
+            Path(scope["write_paths"][1]).expanduser().resolve()
+            if (scope["artifacts"] and len(scope["write_paths"]) >= 2)
+            else None
+        )
+        for target in (output, final_artifacts):
+            if target is not None and target.exists():
+                raise FileExistsError("ADS native program refuses to overwrite output or artifacts")
 
     instance = select_instance(selectors.get("instance"))
     if not instance.python_executable:
@@ -320,18 +357,130 @@ def execute_native_program(
     if str(selectors["version"]).strip() not in _instance_version_selectors(instance):
         raise ValueError("ADS native program version selector does not match the installation")
 
-    source_before = workspace_fingerprint(source)
+    expected = tx["source_fingerprints"].get(str(source))
+    need_fingerprint = bool(expected_source_fingerprint or expected)
+    source_before = workspace_fingerprint(source) if need_fingerprint else None
     if expected_source_fingerprint and expected_source_fingerprint != source_before:
         raise ValueError("ADS native program continuation content state does not match")
-    expected = plan["transaction"]["source_fingerprints"].get(str(source))
     if expected and expected != source_before:
         raise ValueError("ADS native program source fingerprint does not match")
+
+    deadline = time.monotonic() + plan["limits"]["timeout_seconds"]
+    stall_timeout = plan["limits"].get("stall_timeout_seconds")
+
+    if in_place:
+        art_dir = final_artifacts or (source.parent / f".ads-run-{uuid.uuid4().hex}" / "artifacts")
+        art_dir.mkdir(parents=True, exist_ok=True)
+        run_meta_dir = art_dir.parent
+        invocation = run_meta_dir / "invocation.json"
+        context = {
+            "workspace": str(source),
+            "profile": str(selectors["profile"]),
+            "version": selected_version,
+            "artifact_root": str(art_dir),
+            "progress_file": str(run_meta_dir / "progress.json"),
+            "effect": effect,
+            "mode": "background",
+            "in_place": True,
+        }
+        emit_progress(
+            {
+                "phase": "starting",
+                "detail": "Running ADS in-place on current workspace",
+                "elapsed_seconds": 0.0,
+            }
+        )
+        program_started = time.monotonic()
+        program_result = _run_program(
+            instance=instance,
+            program=plan["program"],
+            entrypoint="run",
+            context=context,
+            invocation_path=invocation,
+            deadline=deadline,
+            max_output_bytes=plan["limits"]["max_output_bytes"],
+            admission=admission,
+            stall_timeout=stall_timeout,
+            stage_root=art_dir,
+        )
+        program_ms = round((time.monotonic() - program_started) * 1000, 3)
+        validation_result = None
+        validation_ms = 0.0
+        if plan["validation"]["program"] is not None:
+            validation_started = time.monotonic()
+            validation_result = _run_program(
+                instance=instance,
+                program=plan["validation"]["program"],
+                entrypoint="validate",
+                context=context,
+                invocation_path=invocation,
+                deadline=deadline,
+                max_output_bytes=plan["limits"]["max_output_bytes"],
+                admission=admission,
+                stall_timeout=stall_timeout,
+                stage_root=art_dir,
+            )
+            validation_ms = round((time.monotonic() - validation_started) * 1000, 3)
+            if _validation_failed(validation_result):
+                raise ExecutionError(
+                    "validation_failed",
+                    "ADS in-place validation did not pass",
+                    phase="validation",
+                    evidence={
+                        "program_result": program_result,
+                        "validation": validation_result,
+                    },
+                )
+        artifact_files = sorted(
+            f.name for f in art_dir.iterdir() if f.is_file() and f.name != "summary.json"
+        )
+        summary_payload = {
+            "program_id": plan["program_id"],
+            "runtime": plan["runtime"],
+            "in_place": True,
+            "output_workspace": str(source),
+            "artifact_root": str(art_dir),
+            "files": [*artifact_files, "summary.json"],
+            "program_result": program_result,
+            "validation_result": validation_result,
+        }
+        (art_dir / "summary.json").write_text(
+            json.dumps(summary_payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        with suppress(OSError):
+            invocation.unlink(missing_ok=True)
+        return {
+            "status": "passed",
+            "program_id": plan["program_id"],
+            "effect": effect,
+            "runtime": plan["runtime"],
+            "mode": "background",
+            "in_place": True,
+            "execution": "completed",
+            "validation": "passed" if validation_result is not None else "not_requested",
+            "source_preserved": False,
+            "output_workspace": source.name if redact_paths else str(source),
+            "artifact_root": art_dir.name if redact_paths else str(art_dir),
+            "program_result": program_result,
+            "validation_result": validation_result,
+            "fresh_process": False,
+            "artifacts": scope["artifacts"],
+            "timing": {
+                "staging_ms": 0.0,
+                "program_ms": program_ms,
+                "validation_ms": validation_ms,
+                "promotion_ms": 0.0,
+                "native_total_ms": round((time.monotonic() - native_started) * 1000, 3),
+            },
+        }
+
     parent = output.parent if output is not None else source.parent
+    parent.mkdir(parents=True, exist_ok=True)
     stage_root = parent / f".ads-native-stage-{uuid.uuid4().hex}"
     staged_workspace = stage_root / (output.name if output is not None else source.name)
     staged_artifacts = stage_root / "artifacts"
     invocation = stage_root / "invocation.json"
-    deadline = time.monotonic() + plan["limits"]["timeout_seconds"]
     succeeded = False
     try:
         staging_started = time.monotonic()
@@ -351,7 +500,6 @@ def execute_native_program(
             "mode": "background",
         }
         program_started = time.monotonic()
-        stall_timeout = plan["limits"].get("stall_timeout_seconds")
         program_result = _run_program(
             instance=instance,
             program=plan["program"],
@@ -365,7 +513,7 @@ def execute_native_program(
             stage_root=stage_root,
         )
         program_ms = round((time.monotonic() - program_started) * 1000, 3)
-        if workspace_fingerprint(source) != source_before:
+        if need_fingerprint and workspace_fingerprint(source) != source_before:
             raise RuntimeError("ADS native program changed the source workspace")
         if effect == "observe":
             succeeded = True
@@ -388,30 +536,33 @@ def execute_native_program(
                 },
             }
 
-        validation_started = time.monotonic()
-        validation_result = _run_program(
-            instance=instance,
-            program=plan["validation"]["program"],
-            entrypoint="validate",
-            context=context,
-            invocation_path=invocation,
-            deadline=deadline,
-            max_output_bytes=plan["limits"]["max_output_bytes"],
-            admission=admission,
-            stall_timeout=stall_timeout,
-            stage_root=stage_root,
-        )
-        validation_ms = round((time.monotonic() - validation_started) * 1000, 3)
-        if validation_result.get("status") != "passed":
-            raise ExecutionError(
-                "validation_failed",
-                "ADS fresh-process validation did not pass",
-                phase="validation",
-                evidence={
-                    "program_result": program_result,
-                    "validation": validation_result,
-                },
+        validation_result = None
+        validation_ms = 0.0
+        if plan["validation"]["program"] is not None:
+            validation_started = time.monotonic()
+            validation_result = _run_program(
+                instance=instance,
+                program=plan["validation"]["program"],
+                entrypoint="validate",
+                context=context,
+                invocation_path=invocation,
+                deadline=deadline,
+                max_output_bytes=plan["limits"]["max_output_bytes"],
+                admission=admission,
+                stall_timeout=stall_timeout,
+                stage_root=stage_root,
             )
+            validation_ms = round((time.monotonic() - validation_started) * 1000, 3)
+            if _validation_failed(validation_result):
+                raise ExecutionError(
+                    "validation_failed",
+                    "ADS fresh-process validation did not pass",
+                    phase="validation",
+                    evidence={
+                        "program_result": program_result,
+                        "validation": validation_result,
+                    },
+                )
         replacements: list[tuple[str, str]] = []
         if output is not None:
             replacements.append((str(staged_workspace), str(output)))
@@ -459,10 +610,11 @@ def execute_native_program(
             if not (staged_artifacts / relative).is_file():
                 raise RuntimeError(f"ADS native program required artifact is missing: {relative}")
         promotion_started = time.monotonic()
-        assert_admission(admission)
-        if workspace_fingerprint(source) != source_before:
+        if isinstance(admission, dict) and admission.get("leases"):
+            assert_admission(admission)
+        if need_fingerprint and workspace_fingerprint(source) != source_before:
             raise ExecutionError("target_changed", "Source changed before promotion")
-        output_fingerprint = workspace_fingerprint(staged_workspace)
+        output_fingerprint = workspace_fingerprint(staged_workspace) if need_fingerprint else None
         promote_paths(
             [(staged_workspace, output)]
             + ([(staged_artifacts, final_artifacts)] if final_artifacts is not None else [])
@@ -476,7 +628,7 @@ def execute_native_program(
             "runtime": plan["runtime"],
             "mode": "background",
             "execution": "completed",
-            "validation": "passed",
+            "validation": "passed" if validation_result is not None else "not_requested",
             "source_preserved": True,
             "source_fingerprint": source_before,
             "output_fingerprint": output_fingerprint,
@@ -488,7 +640,7 @@ def execute_native_program(
             ),
             "program_result": program_result,
             "validation_result": validation_result,
-            "fresh_process": True,
+            "fresh_process": bool(validation_result is not None),
             "artifacts": scope["artifacts"],
             "timing": {
                 "staging_ms": staging_ms,

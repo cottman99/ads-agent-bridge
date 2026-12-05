@@ -287,7 +287,8 @@ def test_copy_solve_detaches_with_accepted_and_job_status_cancel_work(
     assert submit.job_id is not None
     assert submit.data["job_id"] == submit.job_id
     assert submit.data["patch_id"].startswith("patch_")
-    assert submit.data["stage_dir"].startswith(str(tmp_path / "demo_wrk_patch_"))
+    assert "isolated_runs" in submit.data["stage_dir"]
+    assert submit.data["in_place"] is False
     assert len(spawned) == 1
 
     st = service.handle(

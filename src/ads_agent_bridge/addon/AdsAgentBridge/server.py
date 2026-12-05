@@ -290,7 +290,7 @@ class _Runtime:
 
     def _dispatch(self, command: str, args: dict[str, Any]) -> Any:
         admission = args.get("admission")
-        if admission:
+        if isinstance(admission, dict) and admission.get("leases"):
             assert_admission(admission)
         if command == "ping":
             return {
@@ -664,7 +664,15 @@ class _Runtime:
             validation_result = execute_python(
                 val_program, api, context, entrypoint="validate", max_output_bytes=max_out
             )
-            if validation_result.get("status") != "passed":
+            val_failed = validation_result is False or (
+                isinstance(validation_result, dict)
+                and (
+                    validation_result.get("ok") is False
+                    or str(validation_result.get("status") or "").strip().lower()
+                    in {"failed", "error", "invalid"}
+                )
+            )
+            if val_failed:
                 auto_reverted, skip_reason = _cleanup_on_failure()
                 evidence: dict[str, Any] = {
                     "program_result": program_result,

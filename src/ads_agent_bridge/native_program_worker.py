@@ -26,7 +26,9 @@ except ImportError:  # Executed directly by ADS Python as a standalone file path
 def execute(invocation: dict) -> dict:
     de = None
     try:
-        assert_admission(invocation["admission"])
+        admission = invocation.get("admission")
+        if isinstance(admission, dict) and admission.get("leases"):
+            assert_admission(admission)
         from keysight.ads import ael, de
         from keysight.ads.de import db_uu as db
 

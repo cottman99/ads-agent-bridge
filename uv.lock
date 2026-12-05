@@ -3,7 +3,7 @@ requires-python = ">=3.10"
 
 [[package]]
 name = "ads-agent-bridge"
-version = "0.5.0a2"
+version = "0.5.0a3"
 source = { editable = "." }
 dependencies = [
     { name = "eda-bridge-runtime" },
@@ -23,7 +23,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4", marker = "extra == 'rich'", specifier = ">=4.12,<5" },
-    { name = "eda-bridge-runtime", specifier = ">=0.5.0a2,<0.6" },
+    { name = "eda-bridge-runtime", specifier = ">=0.5.0a3,<0.6" },
     { name = "html2text", marker = "extra == 'rich'", specifier = ">=2024.2.26,<2027" },
     { name = "pillow", marker = "extra == 'rich'", specifier = ">=11.2.1,<13" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8,<10" },
@@ -54,11 +54,11 @@ wheels = [
 
 [[package]]
 name = "eda-bridge-runtime"
-version = "0.5.0a2"
+version = "0.5.0a3"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/c7/8e/17033a69aa64388829ed2b12985633b5ff210a359e9e3dd6ace0bdde8597/eda_bridge_runtime-0.5.0a2.tar.gz", hash = "sha256:2dff81ed9fe1a83e0be3906935cc324af3eff6ecc38abf1a090265883de8147d", size = 4296554 }
+sdist = { url = "https://files.pythonhosted.org/packages/a7/0d/3de9f2f6cd9f755cfa087c4ceebfd8d910aed557df9b19c2afbfcb5e8f88/eda_bridge_runtime-0.5.0a3.tar.gz", hash = "sha256:2e2a4dd8f91dfa268d2594370fda3d4fb3a4462771e0d722eb8dda25107252df", size = 4299379 }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/71/03/0b03a7a5a6e3ae36c9c945c350aad7d0e8c4e1ae40f64dfb61b2ff1ac026/eda_bridge_runtime-0.5.0a2-py3-none-any.whl", hash = "sha256:170f59a870e6f7ebbb4741e45a691c6418e9328ae19cb692286183dcc602a1b4", size = 111609 },
+    { url = "https://files.pythonhosted.org/packages/24/4f/637c964d37d79e87cb3e265d1324a6ee9108129253d7fbf29be75a2363f0/eda_bridge_runtime-0.5.0a3-py3-none-any.whl", hash = "sha256:0d1c4b6bfcb7b5e57e2f1a3a207aa7f5698b89163102431751277fc5960e3cb5", size = 112531 },
 ]
 
 [[package]]

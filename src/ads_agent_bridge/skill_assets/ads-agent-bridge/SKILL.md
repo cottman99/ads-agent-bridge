@@ -26,8 +26,9 @@ Whenever the user pastes an `eda://c/<id>` link (or asks about their current sel
 | Tool / Mode | Target and Safety Contract |
 | --- | --- |
 | `eda.inspect` | Read-only official ADS Python (`def run(api, context): ...` or snippet setting `result`) on the live GUI session; zero transactions, zero undo entries. |
-| `eda.run(mode="live_patch")` | Live DE edits wrapped in a single `db_uu.Transaction` (single `Ctrl+Z` undo). Supports optional `branch_name` to copy into a branch cell without modifying the source cell. |
-| `eda.run(mode="copy_solve")` | Detached isolated workspace copy + fresh ADS Python worker. Supports circuit simulation (`context["helpers"].run_schematic_sim(cellview)`) and Momentum EM (`context["helpers"].run_momentum(work_dir, project)` / `context["helpers"].inspect_citi(path)`). |
+| `eda.run(mode="live")` (alias `"live_patch"`) | Default mode: operate directly on the currently open workspace/GUI session (open a workspace/schematic in GUI via `de.open_workspace(path)` + `de.open_design(...)` + `ael.call.de_bring_context_to_top_or_open_new_window(...)`, apply single-`Ctrl+Z` `db_uu.Transaction` edits, or pass `branch_name` to copy a cell inside the same workspace without copying the whole workspace). |
+| `eda.run(mode="background")` | Detached background simulation directly on the current workspace (no workspace directory cloning; artifacts written under `<ads_data_dir>/runs/<patch_id>/artifacts`). Supports circuit simulation (`context["helpers"].run_schematic_sim(cellview)`) and Momentum EM (`context["helpers"].run_momentum(work_dir, project)` / `context["helpers"].inspect_citi(path)`). |
+| `eda.run(mode="copy_solve")` | Explicit opt-in isolated sandbox copy in `<ads_data_dir>/isolated_runs/<patch_id>/` (auto-pruned, max 3 kept) for parallel sweeps or destructive experiments only. |
 | `eda.job` | Poll (`status`), wait (`wait`), cancel (`cancel`), or roll back (`rollback`) a patch or detached job. |
 
 ## Honest Rollback Modes (`eda.live_patch` & `eda.rollback`)
