@@ -20,7 +20,7 @@
   <img src="docs/assets/readme/v05-dsh-inline-chips.png" alt="DeepSeek Harness 对话框中混用本地 Keysight ADS 与远程 SSH HFSS 原生行内胶囊" width="820">
 </p>
 
-**ADS Agent Bridge（`v0.5.0a1`）** 是面向 **Keysight ADS** 的开源 **MCP 自动化桥接器**，覆盖 **Windows 与 Linux** 上的 **DE 原理图/版图/符号**、**Data Display Server（`DDS`）** 与 **Momentum EM**。搭配 [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)（`>=0.5.0a1,<0.6`，Protocol v2），可将 **DeepSeek Harness**、**Claude Code**、**VS Code Copilot**、**Codex**、**Cursor**、**Antigravity** 精准对接至当前打开的 ADS 工程与框选器件。
+**ADS Agent Bridge（`v0.5.0a2`）** 是面向 **Keysight ADS** 的开源 **MCP 自动化桥接器**，覆盖 **Windows 与 Linux** 上的 **DE 原理图/版图/符号**、**Data Display Server（`DDS`）** 与 **Momentum EM**。搭配 [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)（`>=0.5.0a2,<0.6`，Protocol v2），可将 **Codex Desktop App & VS Code**、**Claude Code**、**Gemini CLI**、**OpenCode**、**DeepSeek Harness**、**VS Code Chat**、**Antigravity** 与 **Cursor** 精准对接至当前打开的 ADS 工程与框选器件。
 
 ---
 
@@ -34,12 +34,12 @@ flowchart LR
 ```
 
 - **EDA 内唯一动作（`Copy for AI`）**：覆盖 ADS DE 画布右键、工程树右键（支持原生多选）、**Tools > ADS Agent** 以及 DDS 右键/菜单；彻底告别旧弹窗与暂存队列。
-- **自包含 `eda.context-ref/v1` 记录**：原子落盘 `cellview_fingerprint`、解析后的 ADS 版本（`eda_version`）、会话 PID/端口与所选对象至 `~/.ads-agent/contexts/<id>.json`（保留最近 200 条环形队列），复制 `[ADS · LNA_Stage1 · R1,C2](eda://c/7f3a9c)`。
-- **全客户端通用与渐进增强**：在 **DeepSeek Harness** 中自动折叠为原生行内胶囊并置顶显示于 `@` 列表；在 **Claude Code / VS Code Copilot** 中通过标准 **MCP Resources**（`eda://c/{id}`、`eda://recent`、`eda://connections`）直接引用；在 **Codex / Cursor / Antigravity** 中直接粘贴并由 `eda.context` 自动解析。
+- **自包含 `eda.context-ref/v1` 记录**：原子落盘 `cellview_fingerprint`、解析后的 ADS 版本（`eda_version`）、会话 PID/端口与所选对象至 `~/.ads-agent/contexts/<id>.json`（保留最近 200 条环形队列），默认复制原生胶囊链接 `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)`（可通过 `EDA_COPY_LINK_FORMAT=mcp-resource|eda|at` 切换）。
+- **全客户端原生渐进增强**：在 **Codex Desktop App & Codex VS Code**（零客户端插件，`openai/mentions`）与 **DeepSeek Harness** 中均支持粘贴直接变原生行内胶囊与 `@` 实时检索；在 **Claude Code CLI**、**Gemini CLI**、**OpenCode CLI**（原生 `extmark` 高亮）与 **VS Code Chat** 中通过标准 **MCP Resources**（`eda://c/{id}`、`eda://live/{connection}`、`eda://recent`、`eda://connections`）与 `list_changed` 实时推送自动刷新。
 
 ---
 
-## 实景效果 Showcase（`v0.5.0a1`）
+## 实景效果 Showcase（`v0.5.0a2`）
 
 ### 原生 `@` 选择器与原生 ADS 成果实拍
 
@@ -60,15 +60,15 @@ flowchart LR
 
 ---
 
-## 3 分钟快速上手（`v0.5.0a1`）
+## 3 分钟快速上手（`v0.5.0a2`）
 
 环境要求：正版 **Keysight ADS**（**ADS 2025+** 稳定支持；**ADS 2024 Update 2** 预览），Windows 或 Linux，Python `>=3.10`。
 
 ### 场景 A — 本机单机模式（AI 客户端与 ADS 在同一台电脑）
 
 ```console
-# 1. 连带依赖安装 ads-agent-bridge 与 eda-runtime（对齐 0.5.0a1）
-pipx install --include-deps "ads-agent-bridge==0.5.0a1"
+# 1. 连带依赖安装 ads-agent-bridge 与 eda-runtime（对齐 0.5.0a2）
+pipx install --include-deps "ads-agent-bridge==0.5.0a2"
 
 # 2. 自动发现 ADS、安装 DE/DDS 双端 Copy for AI 插件与 Skills
 ads-agent setup
@@ -80,17 +80,17 @@ eda-runtime doctor --probe
 
 ### 场景 B — 笔记本 AI 客户端 + 远程 Linux ADS 服务器（SSH）
 
-1. **在远程 Linux ADS 服务器上**：`pipx install "ads-agent-bridge==0.5.0a1"` 并执行 `ads-agent setup`。
-2. **在本地笔记本上**：安装 `eda-bridge-runtime==0.5.0a1`，一条命令完成 SSH Worker Kernel 分发与注册：
+1. **在远程 Linux ADS 服务器上**：`pipx install "ads-agent-bridge==0.5.0a2"` 并执行 `ads-agent setup`。
+2. **在本地笔记本上**：安装 `eda-bridge-runtime==0.5.0a2`，一条命令完成 SSH Worker Kernel 分发与注册：
 
 ```console
-python -m pip install "eda-bridge-runtime==0.5.0a1"
+python -m pip install "eda-bridge-runtime==0.5.0a2"
 eda-runtime connect --ssh user@ads-host
 # 可选：启动本机 /ui 控制台、Streamable HTTP /mcp 或按需开启远程剪贴板镜像
 eda-runtime serve --mirror-remote-clipboard
 ```
 
-尚未配置 `pipx` 或合适 Python？可直接使用对应版本的 `v0.5.0a1` 一键引导脚本：[Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a1/install.sh) / [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a1/install.ps1)。
+尚未配置 `pipx` 或合适 Python？可直接使用对应版本的 `v0.5.0a2` 一键引导脚本：[Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a2/install.sh) / [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a2/install.ps1)。
 
 ### 接入任意 MCP 客户端
 
@@ -190,12 +190,12 @@ ADS Agent Bridge 在 5 个统一 MCP 工具（`eda.context`、`eda.docs`、`eda.
 </details>
 
 <details>
-<summary><strong>2. 如何从早期版本干净升级到 <code>v0.5.0a1</code>？</strong></summary>
-<p>执行 <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a1"</code> 与 <code>ads-agent addon install</code>（自动剪除旧弹窗等过时插件文件），然后重启 ADS 即可。</p>
+<summary><strong>2. 如何从早期版本干净升级到 <code>v0.5.0a2</code>？</strong></summary>
+<p>执行 <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a2"</code> 与 <code>ads-agent addon install</code>（自动剪除旧弹窗等过时插件文件），然后重启 ADS 即可。</p>
 </details>
 
 <details>
-<summary><strong>3. <code>v0.5.0a1</code> 中的 Momentum EM 辅助接口在哪里？</strong></summary>
+<summary><strong>3. <code>v0.5.0a2</code> 中的 Momentum EM 辅助接口在哪里？</strong></summary>
 <p><code>adsMomWrapper</code>、<code>run_momentum</code> 与 <code>inspect_citi</code> 已完整合入 <code>ads_agent_bridge/helpers.py</code>，在 <code>eda.copy_solve</code> 脚本及本地 AST SDK 文档（<code>eda.docs</code>）中均可直接使用与检索。</p>
 </details>
 

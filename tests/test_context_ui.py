@@ -239,8 +239,16 @@ def test_de_exposes_only_copy_for_ai_and_captures_tree_and_design_selection(
     tree_popup.find_action("Copy for AI").triggered.emit()
     captured_tree = registry.list()[0]
     assert len(captured_tree["selection"]) == 2
-    assert clipboard.text == captured_tree["markdown"]
-    assert clipboard.text.startswith("[ADS · demo_wrk · out.ds,amp](eda://c/")
+    assert captured_tree["markdown"].startswith("[ADS · demo_wrk · out.ds,amp](eda://c/")
+    assert clipboard.text == context.format_copy_link(captured_tree["id"], captured_tree["label"])
+    assert clipboard.text.startswith(
+        "[ADS · demo_wrk · out.ds,amp](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F"
+    )
+    assert context.extract_context_id(clipboard.text) == captured_tree["id"]
+    assert (
+        context.extract_context_id(f"@eda-bridge-runtime:eda://c/{captured_tree['id']}")
+        == captured_tree["id"]
+    )
 
     # Design popup has ONLY ONE action: "Copy for AI"
     design_popup = Menu()
@@ -250,8 +258,13 @@ def test_de_exposes_only_copy_for_ai_and_captures_tree_and_design_selection(
     design_action = design_popup.find_action("Copy for AI")
     design_action.callback(design_action, win)
     captured_design = registry.list()[0]
-    assert clipboard.text == captured_design["markdown"]
-    assert clipboard.text.startswith("[ADS · LNA_Stage1 · R1](eda://c/")
+    assert captured_design["markdown"].startswith("[ADS · LNA_Stage1 · R1](eda://c/")
+    assert clipboard.text == context.format_copy_link(
+        captured_design["id"], captured_design["label"]
+    )
+    assert clipboard.text.startswith(
+        "[ADS · LNA_Stage1 · R1](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F"
+    )
 
     ui.stop()
     assert application.popup == {}
@@ -292,8 +305,11 @@ def test_dds_popup_exposes_only_copy_for_ai_and_unregisters_callbacks(tmp_path: 
     captured = registry.list()[0]
     assert captured["selection"] == []
     assert captured["scope"] == "dds"
-    assert clipboard.text == captured["markdown"]
-    assert clipboard.text.startswith("[DDS · report.dds#Main](eda://c/")
+    assert captured["markdown"].startswith("[DDS · report.dds#Main](eda://c/")
+    assert clipboard.text == context.format_copy_link(captured["id"], captured["label"])
+    assert clipboard.text.startswith(
+        "[DDS · report.dds#Main](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F"
+    )
     ui.stop()
     assert ("popup", "popup-token") in unregistered
     assert ("window", "window-token") in unregistered

@@ -3,7 +3,39 @@
 from __future__ import annotations
 
 import contextlib
+import os
+import urllib.parse
 from typing import Any
+
+try:
+    from .context import format_copy_link
+except ImportError:
+
+    def format_copy_link(
+        context_id: str,
+        label: str,
+        *,
+        fmt: str | None = None,
+        server_name: str | None = None,
+    ) -> str:
+        cid = str(context_id or "").strip().lower()
+        clean_label = (
+            str(label or "ADS").replace("]", ")").replace("\r", " ").replace("\n", " ").strip()
+        )
+        eff_fmt = (fmt or os.environ.get("EDA_COPY_LINK_FORMAT") or "mcp-resource").strip().lower()
+        eff_server = (
+            server_name or os.environ.get("EDA_MCP_SERVER_NAME") or "eda-bridge-runtime"
+        ).strip() or "eda-bridge-runtime"
+        uri = f"eda://c/{cid}"
+        if eff_fmt == "eda":
+            return f"[{clean_label}]({uri})"
+        if eff_fmt == "at":
+            return f"@{eff_server}:{uri}"
+        return (
+            f"[{clean_label}](mcp-resource://"
+            f"{urllib.parse.quote(eff_server, safe='')}/{urllib.parse.quote(uri, safe='')})"
+        )
+
 
 try:
     from PySide6 import QtWidgets
@@ -112,9 +144,11 @@ class ContextUi:
         return True
 
     def _copy(self, context_ref: dict[str, Any]) -> dict[str, Any]:
-        markdown = str(context_ref["markdown"])
-        self._copy_to_clipboard(markdown)
-        print(f"ADS Agent context copied: {markdown}")
+        cid = str(context_ref.get("id") or "")
+        label = str(context_ref.get("label") or "")
+        copy_text = format_copy_link(cid, label) if cid and label else str(context_ref["markdown"])
+        self._copy_to_clipboard(copy_text)
+        print(f"ADS Agent context copied: {copy_text}")
         return context_ref
 
     # -- Design Environment -------------------------------------------------

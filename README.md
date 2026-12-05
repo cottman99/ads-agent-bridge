@@ -20,7 +20,7 @@
   <img src="docs/assets/readme/v05-dsh-inline-chips.png" alt="DeepSeek Harness composer mixing local Keysight ADS and remote SSH HFSS as native inline chips" width="820">
 </p>
 
-**ADS Agent Bridge (`v0.5.0a1`)** is an open-source **Model Context Protocol (MCP) automation bridge for Keysight ADS**—supporting **DE schematic/layout/symbol**, **Data Display Server (`DDS`)**, and **Momentum EM** on **Windows and Linux**. Paired with [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime) (`>=0.5.0a1,<0.6`, Protocol v2), it connects **DeepSeek Harness**, **Claude Code**, **VS Code Copilot**, **Codex**, **Cursor**, and **Antigravity** directly to your exact open ADS workspace and multi-selected components via zero-popup **`Copy for AI`** `eda://c/<id>` links.
+**ADS Agent Bridge (`v0.5.0a2`)** is an open-source **Model Context Protocol (MCP) automation bridge for Keysight ADS**—supporting **DE schematic/layout/symbol**, **Data Display Server (`DDS`)**, and **Momentum EM** on **Windows and Linux**. Paired with [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime) (`>=0.5.0a2,<0.6`, Protocol v2), it connects **Codex Desktop App & VS Code**, **Claude Code**, **Gemini CLI**, **OpenCode**, **DeepSeek Harness**, **VS Code Chat**, **Antigravity**, and **Cursor** directly to your exact open ADS workspace and multi-selected components via zero-popup **`Copy for AI`** `eda://c/<id>` / `mcp-resource://…` links and native `@` mentions.
 
 ---
 
@@ -34,12 +34,12 @@ flowchart LR
 ```
 
 - **One in-EDA command (`Copy for AI`)**: Available in ADS DE canvas right-click, DE workspace tree right-click (native multi-select supported), **Tools > ADS Agent**, and DDS right-click / menu. Zero popovers, zero staging queues.
-- **Self-contained `eda.context-ref/v1` record**: Persists `cellview_fingerprint`, parsed ADS version (`eda_version`), active session PID/port, and selected objects atomically under `~/.ads-agent/contexts/<id>.json` (lazy 200-entry ring buffer) and copies `[ADS · LNA_Stage1 · R1,C2](eda://c/7f3a9c)`.
-- **Works across every AI client**: Renders as native inline chips and top-of-list `@` mentions in **DeepSeek Harness**, exposes standard **MCP Resources** (`eda://c/{id}`, `eda://recent`, `eda://connections`) to **Claude Code & VS Code Copilot**, and resolves plain Markdown links via `eda.context` in **Codex**, **Cursor**, and **Antigravity**.
+- **Self-contained `eda.context-ref/v1` record**: Persists `cellview_fingerprint`, parsed ADS version (`eda_version`), active session PID/port, and selected objects atomically under `~/.ads-agent/contexts/<id>.json` (lazy 200-entry ring buffer) and copies a native capsule-ready link (`[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)`, configurable via `EDA_COPY_LINK_FORMAT=mcp-resource|eda|at`).
+- **Works natively across AI clients**: Collapses into native inline capsules & live `@` search in **Codex Desktop App & Codex VS Code** (zero client plugin via `openai/mentions`) and **DeepSeek Harness**; pushes live `notifications/resources/list_changed` updates to **Claude Code CLI**, **Gemini CLI**, **OpenCode CLI** (`extmark` badges), and **VS Code Chat** over standard **MCP Resources** (`eda://c/{id}`, `eda://live/{connection}`, `eda://recent`, `eda://connections`).
 
 ---
 
-## Visual Showcase (`v0.5.0a1`)
+## Visual Showcase (`v0.5.0a2`)
 
 ### Native `@` Picker & Real Native ADS Outputs
 
@@ -60,15 +60,15 @@ flowchart LR
 
 ---
 
-## 3-Minute Quick Start (`v0.5.0a1`)
+## 3-Minute Quick Start (`v0.5.0a2`)
 
 Prerequisites: licensed **Keysight ADS** (**ADS 2025+** stable; **ADS 2024 Update 2** preview), Windows or Linux, Python `>=3.10`.
 
 ### Option A — Single PC (AI Client + ADS on One Machine)
 
 ```console
-# 1. Install ads-agent-bridge + eda-runtime CLI together (aligned on 0.5.0a1)
-pipx install --include-deps "ads-agent-bridge==0.5.0a1"
+# 1. Install ads-agent-bridge + eda-runtime CLI together (aligned on 0.5.0a2)
+pipx install --include-deps "ads-agent-bridge==0.5.0a2"
 
 # 2. Discover your ADS installation, install DE/DDS Copy for AI addons & Skills
 ads-agent setup
@@ -80,17 +80,17 @@ eda-runtime doctor --probe
 
 ### Option B — Laptop AI Client + Remote Linux ADS Server (SSH)
 
-1. **On the remote Linux ADS server**: `pipx install "ads-agent-bridge==0.5.0a1"` and run `ads-agent setup`.
-2. **On your laptop**: install `eda-bridge-runtime==0.5.0a1` and provision the SSH Worker Kernel in one command:
+1. **On the remote Linux ADS server**: `pipx install "ads-agent-bridge==0.5.0a2"` and run `ads-agent setup`.
+2. **On your laptop**: install `eda-bridge-runtime==0.5.0a2` and provision the SSH Worker Kernel in one command:
 
 ```console
-python -m pip install "eda-bridge-runtime==0.5.0a1"
+python -m pip install "eda-bridge-runtime==0.5.0a2"
 eda-runtime connect --ssh user@ads-host
 # Optional: start loopback /ui console, Streamable HTTP /mcp, or opt-in remote clipboard mirror
 eda-runtime serve --mirror-remote-clipboard
 ```
 
-No `pipx` or suitable Python yet? Use the versioned `v0.5.0a1` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a1/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a1/install.ps1).
+No `pipx` or suitable Python yet? Use the versioned `v0.5.0a2` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a2/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a2/install.ps1).
 
 ### Connect Any MCP Client
 
@@ -190,12 +190,12 @@ Machine-readable summary: [ads2027-v3-public-summary.json](docs/benchmarks/ads20
 </details>
 
 <details>
-<summary><strong>2. How do I upgrade cleanly from an earlier release to <code>v0.5.0a1</code>?</strong></summary>
-<p>Run <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a1"</code> followed by <code>ads-agent addon install</code> (which automatically prunes obsolete pre-v0.5 addon files) and restart ADS.</p>
+<summary><strong>2. How do I upgrade cleanly from an earlier release to <code>v0.5.0a2</code>?</strong></summary>
+<p>Run <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a2"</code> followed by <code>ads-agent addon install</code> (which automatically prunes obsolete pre-v0.5 addon files) and restart ADS.</p>
 </details>
 
 <details>
-<summary><strong>3. Where are Momentum EM helpers located in <code>v0.5.0a1</code>?</strong></summary>
+<summary><strong>3. Where are Momentum EM helpers located in <code>v0.5.0a2</code>?</strong></summary>
 <p><code>adsMomWrapper</code>, <code>run_momentum</code>, and <code>inspect_citi</code> are integrated directly into <code>ads_agent_bridge/helpers.py</code> and automatically exposed inside <code>eda.copy_solve</code> programs and AST SDK docs (<code>eda.docs</code>).</p>
 </details>
 
