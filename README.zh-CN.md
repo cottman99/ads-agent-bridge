@@ -35,15 +35,26 @@ flowchart LR
 
 - **EDA 内唯一动作（`Copy for AI`）**：覆盖 ADS DE 画布右键、工程树右键（支持原生多选）、**Tools > ADS Agent** 以及 DDS 右键/菜单；彻底告别旧弹窗与暂存队列。
 - **自包含 `eda.context-ref/v1` 记录**：原子落盘 `cellview_fingerprint`、解析后的 ADS 版本（`eda_version`）、会话 PID/端口与所选对象至 `~/.ads-agent/contexts/<id>.json`（保留最近 200 条环形队列），默认复制原生胶囊链接 `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)`（可通过 `EDA_COPY_LINK_FORMAT=mcp-resource|eda|at` 切换）。
-- **全客户端原生渐进增强**：在 **Codex Desktop App & Codex VS Code**（零客户端插件，`openai/mentions`）与 **DeepSeek Harness** 中均支持粘贴直接变原生行内胶囊与 `@` 实时检索；在 **Claude Code CLI**、**Gemini CLI**、**OpenCode CLI**（原生 `extmark` 高亮）与 **VS Code Chat** 中通过标准 **MCP Resources**（`eda://c/{id}`、`eda://live/{connection}`、`eda://recent`、`eda://connections`）与 `list_changed` 实时推送自动刷新。
+- **全客户端实测体验清晰分工**：在 **Codex Desktop App & Codex VS Code** 中通过两步 **`@` → `EDA Bridge Runtime`** 零插件插入可点击原生 `resourceMention` 卡片（`openai/mentions`；纯文本 `Ctrl+V` 粘贴则由 `eda.context` 自动解析）；在 **DeepSeek Harness** 中一步 **`@`** 与 **`Ctrl+V` 粘贴**均直接变蓝色行内胶囊；在 **Claude Code CLI**、**Gemini CLI**、**OpenCode CLI**（原生 `extmark` 高亮）与 **VS Code Chat** 中通过标准 **MCP Resources**（`eda://c/{id}`、`eda://live/{connection}`、`eda://recent`、`eda://connections`）与 `list_changed` 实时推送自动刷新。
 
 ---
 
 ## 实景效果 Showcase（`v0.5.0a3`）
 
-### 原生 `@` 选择器与原生 ADS 成果实拍
+### Codex 与 DeepSeek Harness（`@` 与粘贴对照）及 `/ui` 管理网页
 
-![DeepSeek Harness @ 选择器置顶展示最近 ADS 与远程 SSH HFSS 捕获记录](docs/assets/readme/v05-dsh-at-picker.png)
+| Codex Desktop App — 两步 `@`（`@` → `EDA Bridge Runtime`） | DeepSeek Harness（`DSH`）— 一步 `@` + 粘贴即变胶囊 |
+| :---: | :---: |
+| ![Codex Desktop App 两步 @ 选择器展示红色 EDA Bridge Runtime 范围徽章、近期捕获与在线会话](docs/assets/readme/v05-codex-at-picker.png) | ![DeepSeek Harness @ 选择器置顶展示最近 ADS 与远程 SSH HFSS 捕获记录、在线会话与绿色 EDA 控制台按钮](docs/assets/readme/v05-dsh-at-picker.png) |
+| *输入 `@` 先选 `EDA Bridge Runtime` 即可插入可点击 `resourceMention` 卡片（纯文本 `Ctrl+V` 粘贴仍由 `eda.context` 准确解析）。* | *直接输入 `@` 弹出顶部 `EDA` 分组，或 `Ctrl+V` 粘贴 `mcp-resource://` / `eda://` 链接立即折叠为顶部主图中的蓝色行内胶囊。* |
+
+<p align="center">
+  <img src="docs/assets/readme/v05-runtime-console.png" alt="EDA Bridge Runtime /ui 管理网页展示 Connections 连接管理、Active Jobs & Patches 活跃任务与 Recent Copies 最近复制" width="760">
+</p>
+
+> **链接与 `/ui` 速读：** `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)` 表示 `<工具> · <Cell> · <选区>` 与规范快照 `eda://c/<id>`（`eda://live/<conn>` 则无需先点 `Copy for AI`，直接绑定当前在线窗口）。运行 `eda-runtime serve` 打开 `/ui`（或点 DSH 绿色 **`● EDA`** 按钮）即可管理 **`CONNECTIONS`**（`COPY LIVE` / `TEST`）、实时查看 **`ACTIVE JOBS & PATCHES`**（`CANCEL` / `ROLLBACK`）并一键重复制 **`RECENT COPIES`**。完整 10 客户端实测矩阵与详细解读见 [EDA Bridge Runtime 中文文档](https://github.com/cottman99/eda-bridge-runtime/blob/main/README.zh-CN.md#实景效果与卡片--链接--ui-解读指南v050a3)。
+
+### 原生 ADS 成果实拍
 
 | 原生 ADS 原理图（真实窗口截屏） | 留在工程内可继续编辑的原生 DDS 报告 |
 | :---: | :---: |

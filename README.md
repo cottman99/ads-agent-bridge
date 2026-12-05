@@ -35,15 +35,26 @@ flowchart LR
 
 - **One in-EDA command (`Copy for AI`)**: Available in ADS DE canvas right-click, DE workspace tree right-click (native multi-select supported), **Tools > ADS Agent**, and DDS right-click / menu. Zero popovers, zero staging queues.
 - **Self-contained `eda.context-ref/v1` record**: Persists `cellview_fingerprint`, parsed ADS version (`eda_version`), active session PID/port, and selected objects atomically under `~/.ads-agent/contexts/<id>.json` (lazy 200-entry ring buffer) and copies a native capsule-ready link (`[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)`, configurable via `EDA_COPY_LINK_FORMAT=mcp-resource|eda|at`).
-- **Works natively across AI clients**: Collapses into native inline capsules & live `@` search in **Codex Desktop App & Codex VS Code** (zero client plugin via `openai/mentions`) and **DeepSeek Harness**; pushes live `notifications/resources/list_changed` updates to **Claude Code CLI**, **Gemini CLI**, **OpenCode CLI** (`extmark` badges), and **VS Code Chat** over standard **MCP Resources** (`eda://c/{id}`, `eda://live/{connection}`, `eda://recent`, `eda://connections`).
+- **Works honestly across AI clients**: In **Codex Desktop App & Codex VS Code**, use two-step **`@` → `EDA Bridge Runtime`** to insert native clickable `resourceMention` cards (zero client plugin via `openai/mentions`; plain-text `Ctrl+V` paste resolves cleanly via `eda.context`). In **DeepSeek Harness**, both one-step **`@`** and **`Ctrl+V` paste** collapse into blue inline chips. **Claude Code CLI**, **Gemini CLI**, **OpenCode CLI** (`extmark` badges), and **VS Code Chat** auto-discover live **MCP Resources** (`eda://c/{id}`, `eda://live/{connection}`, `eda://recent`, `eda://connections`) with `notifications/resources/list_changed`.
 
 ---
 
 ## Visual Showcase (`v0.5.0a3`)
 
-### Native `@` Picker & Real Native ADS Outputs
+### Codex vs DeepSeek Harness (`@` Pickers & Paste) & `/ui` Console
 
-![DeepSeek Harness @ picker listing recent ADS and remote SSH HFSS captures](docs/assets/readme/v05-dsh-at-picker.png)
+| Codex Desktop App — Two-Step `@` (`@` → `EDA Bridge Runtime`) | DeepSeek Harness (`DSH`) — One-Step `@` + Paste-to-Chip |
+| :---: | :---: |
+| ![Codex Desktop App two-step @ picker showing red EDA Bridge Runtime scope chip with recent ADS/HFSS captures and live sessions](docs/assets/readme/v05-codex-at-picker.png) | ![DeepSeek Harness @ picker listing recent ADS and remote SSH HFSS captures with live sessions and green EDA console button](docs/assets/readme/v05-dsh-at-picker.png) |
+| *Pick `EDA Bridge Runtime` after `@` for clickable `resourceMention` cards (`Ctrl+V` plain text resolves cleanly via `eda.context`).* | *Type `@` directly for the top `EDA` section, or `Ctrl+V` paste `mcp-resource://` / `eda://` links to auto-collapse into blue inline chips (top banner).* |
+
+<p align="center">
+  <img src="docs/assets/readme/v05-runtime-console.png" alt="EDA Bridge Runtime /ui management web console showing Connections, Active Jobs and Patches, and Recent Copies" width="760">
+</p>
+
+> **Reading links & `/ui` at a glance:** `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)` encodes `<Tool> · <Cell> · <Selection>` + canonical `eda://c/<id>` (`eda://live/<conn>` binds the active window directly without clicking `Copy for AI`). In `eda-runtime serve` → `/ui` (or the green **`● EDA`** button in DSH), manage **`CONNECTIONS`** (`COPY LIVE` / `TEST`), track **`ACTIVE JOBS & PATCHES`** (`CANCEL` / `ROLLBACK`), and re-copy **`RECENT COPIES`**. Full 10-client matrix & decoding guide: [EDA Bridge Runtime README](https://github.com/cottman99/eda-bridge-runtime#visual-showcase--how-to-read-cards-links--ui-v050a3).
+
+### Real Native ADS Outputs
 
 | Native ADS Schematic (Real Window Capture) | Editable Native DDS Plot Left in Project |
 | :---: | :---: |
