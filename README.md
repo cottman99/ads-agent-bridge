@@ -19,6 +19,12 @@
 
 ![An RF engineer goes from a blank circuit through simulation to checked native results](docs/assets/readme/ads-engineer-workflow-v3.png)
 
+## What's New in vNext (`0.3.0a1`)
+
+- **Point-and-Ask popover with `[@eda:Sn ...]` handles**: Select ADS schematic, layout, or DDS targets and press `Enter` (`single`), `+ Stage` (`none`), or `Ctrl+Enter` (`batch`) — feeding **DeepSeek Harness**, **Codex**, **Antigravity**, and **Pi** across local and remote nodes.
+- **vNext execution modes & manifests**: Run read-only `inspect` (with `open_cellviews` and OpenAccess-decoded `design_manifest`), reversible `live_patch` (transaction/revert/branch rollback + `helpers.py` SDK symbol search), or isolated `copy_solve` schematic/Momentum jobs.
+- Requires `eda-bridge-runtime>=0.3.0a1,<0.4`.
+
 ## Run official ADS Python and verify the saved result
 
 ADS Bridge 0.2.0a1 supports ordinary official Python in an exact live context or a staged background workspace. The October acceptance saved and freshly read back 75 Ohm on Windows and Linux; Linux live editing read back 90 Ohm in the same session.
