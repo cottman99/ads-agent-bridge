@@ -25,9 +25,7 @@ def test_build_copy_html_covers_mcp_resource_eda_escaping_and_opt_out(monkeypatc
     monkeypatch.delenv("EDA_COPY_HTML", raising=False)
     monkeypatch.delenv("EDA_MCP_SERVER_NAME", raising=False)
 
-    mcp_link = (
-        "[ADS · 功放匹配 · R1,C2]" "(mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)"
-    )
+    mcp_link = "[ADS · 功放匹配 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)"
     html = ctx.build_copy_html(mcp_link)
     assert html is not None
     assert 'resource-mention-resource-uri="eda://c/7f3a9c"' in html
@@ -96,7 +94,7 @@ def test_context_ui_copy_uses_qmimedata_when_available(monkeypatch) -> None:
     )
     assert clip.mime is not None
     assert clip.mime.text_val == (
-        "[ADS · LNA_Stage1 · R1,C2]" "(mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)"
+        "[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)"
     )
     assert 'resource-mention-resource-uri="eda://c/7f3a9c"' in clip.mime.html_val
     assert f">{clip.mime.text_val}</span>" in clip.mime.html_val
