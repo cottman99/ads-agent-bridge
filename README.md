@@ -20,7 +20,7 @@
   <img src="docs/assets/readme/v05-dsh-inline-chips.png" alt="DeepSeek Harness composer mixing local Keysight ADS and remote SSH HFSS as native inline chips" width="820">
 </p>
 
-**ADS Agent Bridge (`v0.5.0a4`)** is an open-source **Model Context Protocol (MCP) automation bridge for Keysight ADS**—supporting **DE schematic/layout/symbol**, **Data Display Server (`DDS`)**, and **Momentum EM** on **Windows and Linux**. Paired with [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime) (`>=0.5.0a4,<0.6`, Protocol v2), it connects **Codex Desktop App & VS Code**, **DeepSeek Harness**, **Claude Desktop**, **Claude Code**, **Gemini CLI**, **OpenCode**, **VS Code Chat**, **ZCode**, **WorkBuddy**, **Antigravity**, and **Cursor** directly to your exact open ADS workspace and multi-selected components via zero-popup **`Copy for AI`** `eda://c/<id>` / `mcp-resource://…` links and native `@` mentions.
+**ADS Agent Bridge (`v0.5.0a5`)** is an open-source **Model Context Protocol (MCP) automation bridge for Keysight ADS**—supporting **DE schematic/layout/symbol**, **Data Display Server (`DDS`)**, and **Momentum EM** on **Windows and Linux** ADS hosts. Paired with [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime) (`>=0.5.0a5,<0.6`, Protocol v2), it connects **Codex Desktop App & VS Code**, **DeepSeek Harness**, **Claude Desktop**, **Claude Code**, **Gemini CLI**, **OpenCode**, **VS Code Chat**, **ZCode**, **WorkBuddy**, **Antigravity**, and **Cursor** on **Windows, macOS, or Linux** controllers directly to your exact open ADS workspace and multi-selected components via zero-popup **`Copy for AI`** `eda://c/<id>` / `mcp-resource://…` links and native `@` mentions.
 
 ---
 
@@ -35,24 +35,38 @@ flowchart LR
 
 - **One in-EDA command (`Copy for AI`)**: Available in ADS DE canvas right-click, DE workspace tree right-click (native multi-select supported), **Tools > ADS Agent**, and DDS right-click / menu. Zero popovers, zero staging queues.
 - **Self-contained `eda.context-ref/v1` record**: Persists `cellview_fingerprint`, parsed ADS version (`eda_version`), active session PID/port, and selected objects atomically under `~/.ads-agent/contexts/<id>.json` (lazy 200-entry ring buffer) and copies a native capsule-ready link (`[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)`, configurable via `EDA_COPY_LINK_FORMAT=mcp-resource|eda|at`).
-- **Works cleanly across AI clients (`v0.5.0a4` dual clipboard)**: Writes both UTF-8 `text/plain` and a fallback-preserving companion HTML span via Qt `QMimeData` (opt-out via `EDA_COPY_HTML=0`). In **Codex Desktop App & Codex VS Code**, BOTH two-step **`@` → `EDA Bridge Runtime`** AND **`Ctrl+V` paste** insert native clickable `resourceMention` cards (zero plugin). In **DeepSeek Harness**, BOTH one-step **`@`** AND **`Ctrl+V` paste** collapse into blue inline chips (zero HTML side effect). **Claude Desktop**, **Claude Code CLI**, **Gemini CLI**, **OpenCode CLI**, **VS Code Chat**, **ZCode**, and **WorkBuddy** auto-discover live **MCP Resources** or resolve pasted links cleanly via `eda.context`.
+- **Works cleanly across AI clients (zero-daemon dual clipboard)**: Writes both UTF-8 `text/plain` and a fallback-preserving companion HTML span via Qt `QMimeData` (opt-out via `EDA_COPY_HTML=0`). In **Codex Desktop App & Codex VS Code**, local ADS `Ctrl+V`, `/ui` `COPY`, `--mirror-remote-clipboard`, and **`@` → `EDA Bridge Runtime`** all insert native clickable `resourceMention` cards (over remote desktop `mstsc`/RDP/VNC, plain `Ctrl+V` still works cleanly via `eda.context`, or use **`@` → `EDA Bridge Runtime`** for a card). In **DeepSeek Harness**, BOTH **`@`** AND **`Ctrl+V` paste** always collapse into blue inline chips everywhere. **Claude Desktop**, **Claude Code CLI**, **Gemini CLI**, **OpenCode CLI**, **VS Code Chat**, **ZCode**, and **WorkBuddy** auto-discover live **MCP Resources** or resolve pasted links cleanly via `eda.context`.
 
 ---
 
-## Visual Showcase (`v0.5.0a4`)
+## Visual Showcase (`v0.5.0a5`)
 
 ### Codex vs DeepSeek Harness (`@` Pickers & Paste) & `/ui` Console
 
 | Codex Desktop App — Two-Step `@` (`@` → `EDA Bridge Runtime`) | DeepSeek Harness (`DSH`) — One-Step `@` + Paste-to-Chip |
 | :---: | :---: |
 | ![Codex Desktop App two-step @ picker showing red EDA Bridge Runtime scope chip with recent ADS/HFSS captures and live sessions](docs/assets/readme/v05-codex-at-picker.png) | ![DeepSeek Harness @ picker listing recent ADS and remote SSH HFSS captures with live sessions and green EDA console button](docs/assets/readme/v05-dsh-at-picker.png) |
-| *Both `@` → `EDA Bridge Runtime` AND `Ctrl+V` (`v0.5.0a4` dual clipboard) insert clickable `resourceMention` cards.* | *Type `@` directly for the top `EDA` section, or `Ctrl+V` paste `mcp-resource://` / `eda://` links to auto-collapse into blue inline chips (top banner).* |
+| *Local ADS / `/ui` `Ctrl+V` and `@` → `EDA Bridge Runtime` both insert clickable native cards.* | *Type `@` directly for the top `EDA` section, or `Ctrl+V` paste anywhere (local or RDP/VNC) to auto-collapse into blue inline chips.* |
+
+#### When Does Codex Show a Clickable Card? (At a Glance)
+
+| Where You Copy / How You Pick | Appearance in Codex | Works for AI? |
+| :--- | :--- | :---: |
+| **Local** ADS `Copy for AI` → `Ctrl+V` | ✅ **Clickable native card** | ✅ Yes |
+| **`/ui` web console** `COPY` / `COPY LIVE` → `Ctrl+V` *(Windows / macOS / Linux)* | ✅ **Clickable native card** | ✅ Yes |
+| **Remote SSH host** + local `eda-runtime serve --mirror-remote-clipboard` → `Ctrl+V` | ✅ **Clickable native card** | ✅ Yes |
+| **Type `@` → `EDA Bridge Runtime` → pick the top item** *(Windows / macOS / Linux)* | ✅ **Clickable native card** | ✅ Yes |
+| **Remote desktop (`mstsc` / RDP / VNC)** plain copy → `Ctrl+V` | ⚠️ **Plain Markdown link** *(remote desktop strips hidden HTML format)* | ✅ **Yes** (`eda.context` resolves it identically) |
+
+> **2-line daily rule (Windows, macOS & Linux controllers):**
+> - **DeepSeek Harness (`DSH`)**: `Ctrl+V` or `@` works identically everywhere (local or over `mstsc`/VNC) and always renders blue inline chips.
+> - **Codex Desktop / Codex VS Code**: local ADS or `/ui` `Ctrl+V` turns straight into a clickable card; over remote desktop (`mstsc`/VNC), plain `Ctrl+V` still works cleanly, or type **`@` → `EDA Bridge Runtime`** (newest capture is always on top) for a card—zero background clipboard hooks required.
 
 <p align="center">
   <img src="docs/assets/readme/v05-runtime-console.png" alt="EDA Bridge Runtime /ui management web console showing Connections, Active Jobs and Patches, and Recent Copies" width="760">
 </p>
 
-> **Reading links & `/ui` at a glance:** `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)` encodes `<Tool> · <Cell> · <Selection>` + canonical `eda://c/<id>` (`eda://live/<conn>` binds the active window directly without clicking `Copy for AI`). In `eda-runtime serve` → `/ui` (or the green **`● EDA`** button in DSH), manage **`CONNECTIONS`** (`COPY LIVE` / `TEST`), track **`ACTIVE JOBS & PATCHES`** (`CANCEL` / `ROLLBACK`), and re-copy **`RECENT COPIES`**. Full client matrix & decoding guide: [EDA Bridge Runtime README](https://github.com/cottman99/eda-bridge-runtime#visual-showcase--how-to-read-cards-links--ui-v050a4).
+> **Reading links & `/ui` at a glance:** `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)` encodes `<Tool> · <Cell> · <Selection>` + canonical `eda://c/<id>` (`eda://live/<conn>` binds the active window directly without clicking `Copy for AI`). In `eda-runtime serve` → `/ui` (or the green **`● EDA`** button in DSH), manage **`CONNECTIONS`** (`COPY LIVE` / `TEST`), track **`ACTIVE JOBS & PATCHES`** (`CANCEL` / `ROLLBACK`), and re-copy **`RECENT COPIES`**. Full client matrix & decoding guide: [EDA Bridge Runtime README](https://github.com/cottman99/eda-bridge-runtime#visual-showcase--how-to-read-cards-links--ui-v050a5).
 
 ### Real Native ADS Outputs
 
@@ -71,15 +85,15 @@ flowchart LR
 
 ---
 
-## 3-Minute Quick Start (`v0.5.0a4`)
+## 3-Minute Quick Start (`v0.5.0a5`)
 
-Prerequisites: licensed **Keysight ADS** (**ADS 2025+** stable; **ADS 2024 Update 2** preview), Windows or Linux, Python `>=3.10`.
+Prerequisites: licensed **Keysight ADS** (**ADS 2025+** stable; **ADS 2024 Update 2** preview), Windows or Linux ADS host (and Windows, macOS, or Linux controller), Python `>=3.10`.
 
 ### Option A — Single PC (AI Client + ADS on One Machine)
 
 ```console
-# 1. Install ads-agent-bridge + eda-runtime CLI together (aligned on 0.5.0a4)
-pipx install --include-deps "ads-agent-bridge==0.5.0a4"
+# 1. Install ads-agent-bridge + eda-runtime CLI together (aligned on 0.5.0a5)
+pipx install --include-deps "ads-agent-bridge==0.5.0a5"
 
 # 2. Discover your ADS installation, install DE/DDS Copy for AI addons & Skills
 ads-agent setup
@@ -89,19 +103,19 @@ eda-runtime connect --local
 eda-runtime doctor --probe
 ```
 
-### Option B — Laptop AI Client + Remote Linux ADS Server (SSH)
+### Option B — Laptop AI Client (Windows / macOS / Linux) + Remote Linux ADS Server (SSH)
 
-1. **On the remote Linux ADS server**: `pipx install "ads-agent-bridge==0.5.0a4"` and run `ads-agent setup`.
-2. **On your laptop**: install `eda-bridge-runtime==0.5.0a4` and provision the SSH Worker Kernel in one command:
+1. **On the remote Linux ADS server**: `pipx install "ads-agent-bridge==0.5.0a5"` and run `ads-agent setup`.
+2. **On your laptop**: install `eda-bridge-runtime==0.5.0a5` and provision the SSH Worker Kernel in one command:
 
 ```console
-python -m pip install "eda-bridge-runtime==0.5.0a4"
+python -m pip install "eda-bridge-runtime==0.5.0a5"
 eda-runtime connect --ssh user@ads-host
 # Optional: start loopback /ui console, Streamable HTTP /mcp, or opt-in remote clipboard mirror
 eda-runtime serve --mirror-remote-clipboard
 ```
 
-No `pipx` or suitable Python yet? Use the versioned `v0.5.0a4` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a4/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a4/install.ps1).
+No `pipx` or suitable Python yet? Use the versioned `v0.5.0a5` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a5/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a5/install.ps1).
 
 ### Connect Any MCP Client
 
@@ -201,12 +215,12 @@ Machine-readable summary: [ads2027-v3-public-summary.json](docs/benchmarks/ads20
 </details>
 
 <details>
-<summary><strong>2. How do I upgrade cleanly from an earlier release to <code>v0.5.0a4</code>?</strong></summary>
-<p>Run <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a4"</code> followed by <code>ads-agent addon install</code> (which automatically prunes obsolete pre-v0.5 addon files) and restart ADS.</p>
+<summary><strong>2. How do I upgrade cleanly from an earlier release to <code>v0.5.0a5</code>?</strong></summary>
+<p>Run <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a5"</code> followed by <code>ads-agent addon install</code> (which automatically prunes obsolete pre-v0.5 addon files) and restart ADS.</p>
 </details>
 
 <details>
-<summary><strong>3. Where are Momentum EM helpers located in <code>v0.5.0a4</code>?</strong></summary>
+<summary><strong>3. Where are Momentum EM helpers located in <code>v0.5.0a5</code>?</strong></summary>
 <p><code>adsMomWrapper</code>, <code>run_momentum</code>, and <code>inspect_citi</code> are integrated directly into <code>ads_agent_bridge/helpers.py</code> and automatically exposed inside <code>eda.copy_solve</code> programs and AST SDK docs (<code>eda.docs</code>).</p>
 </details>
 
