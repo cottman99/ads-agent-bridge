@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0a6 - 2026-12-06
+
+- **Honest execution & user-owned isolation across `README.md`, `README.zh-CN.md`, `docs/CONTEXT_GUIDE.md`, and `ads-agent-bridge` Skill**:
+  - Fix stale FAQ #1 and hero tagline to accurately state that default execution is direct in-place (`mode="live"` pure edits never auto-save; `mode="background"` runs in-place and follows native ADS netlisting/simulation disk-save behavior).
+  - Clarify that the bridge never auto-guesses EDA hierarchy branching (cellviews, cells, testbenches, substrates)—users decide when/how to copy in ADS and click `Copy for AI`, or explicitly request `branch_name` / `mode="copy_solve"`.
+- **Single-source-of-truth README & decoupled runtime baseline**: Deduplicate the full 5-scenario Codex matrix into a concise 2-line daily rule linking to `eda-bridge-runtime`, and keep the Protocol v2 dependency at `eda-bridge-runtime>=0.5.0a5,<0.6` so future runtime updates no longer force lockstep bridge releases.
+
 ## 0.5.0a5 - 2026-12-06
 
 - Clarify bilingual `README.md`, `README.zh-CN.md`, and `docs/CONTEXT_GUIDE.md` with the 5-scenario Codex card table, 2-line daily rule (local vs `/ui` vs remote desktop `mstsc`/RDP/VNC plain-text forwarding), and Windows / macOS / Linux controller support.

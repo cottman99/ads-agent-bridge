@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>Right-click <em>Copy for AI</em> inside Keysight ADS, paste one short <code>eda://c/…</code> link, and finish with single-<code>Ctrl+Z</code> live edits or isolated circuit &amp; Momentum EM results.</strong>
+  <strong>Right-click <em>Copy for AI</em> inside Keysight ADS, paste one short <code>eda://c/…</code> link, and finish with direct single-<code>Ctrl+Z</code> live edits, zero-copy in-place solves, or opt-in isolated circuit &amp; Momentum EM runs.</strong>
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
   <img src="docs/assets/readme/v05-dsh-inline-chips.png" alt="DeepSeek Harness composer mixing local Keysight ADS and remote SSH HFSS as native inline chips" width="820">
 </p>
 
-**ADS Agent Bridge (`v0.5.0a5`)** is an open-source **Model Context Protocol (MCP) automation bridge for Keysight ADS**—supporting **DE schematic/layout/symbol**, **Data Display Server (`DDS`)**, and **Momentum EM** on **Windows and Linux** ADS hosts. Paired with [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime) (`>=0.5.0a5,<0.6`, Protocol v2), it connects **Codex Desktop App & VS Code**, **DeepSeek Harness**, **Claude Desktop**, **Claude Code**, **Gemini CLI**, **OpenCode**, **VS Code Chat**, **ZCode**, **WorkBuddy**, **Antigravity**, and **Cursor** on **Windows, macOS, or Linux** controllers directly to your exact open ADS workspace and multi-selected components via zero-popup **`Copy for AI`** `eda://c/<id>` / `mcp-resource://…` links and native `@` mentions.
+**ADS Agent Bridge (`v0.5.0a6`)** is an open-source **Model Context Protocol (MCP) automation bridge for Keysight ADS**—supporting **DE schematic/layout/symbol**, **Data Display Server (`DDS`)**, and **Momentum EM** on **Windows and Linux** ADS hosts. Paired with [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime) (`>=0.5.0a5,<0.6`, Protocol v2), it connects **Codex Desktop App & VS Code**, **DeepSeek Harness**, **Claude Desktop**, **Claude Code**, **Gemini CLI**, **OpenCode**, **VS Code Chat**, **ZCode**, **WorkBuddy**, **Antigravity**, and **Cursor** on **Windows, macOS, or Linux** controllers directly to your exact open ADS workspace and multi-selected components via zero-popup **`Copy for AI`** `eda://c/<id>` / `mcp-resource://…` links and native `@` mentions.
 
 ---
 
@@ -39,7 +39,7 @@ flowchart LR
 
 ---
 
-## Visual Showcase (`v0.5.0a5`)
+## Visual Showcase (`v0.5.0a6`)
 
 ### Codex vs DeepSeek Harness (`@` Pickers & Paste) & `/ui` Console
 
@@ -48,25 +48,15 @@ flowchart LR
 | ![Codex Desktop App two-step @ picker showing red EDA Bridge Runtime scope chip with recent ADS/HFSS captures and live sessions](docs/assets/readme/v05-codex-at-picker.png) | ![DeepSeek Harness @ picker listing recent ADS and remote SSH HFSS captures with live sessions and green EDA console button](docs/assets/readme/v05-dsh-at-picker.png) |
 | *Local ADS / `/ui` `Ctrl+V` and `@` → `EDA Bridge Runtime` both insert clickable native cards.* | *Type `@` directly for the top `EDA` section, or `Ctrl+V` paste anywhere (local or RDP/VNC) to auto-collapse into blue inline chips.* |
 
-#### When Does Codex Show a Clickable Card? (At a Glance)
-
-| Where You Copy / How You Pick | Appearance in Codex | Works for AI? |
-| :--- | :--- | :---: |
-| **Local** ADS `Copy for AI` → `Ctrl+V` | ✅ **Clickable native card** | ✅ Yes |
-| **`/ui` web console** `COPY` / `COPY LIVE` → `Ctrl+V` *(Windows / macOS / Linux)* | ✅ **Clickable native card** | ✅ Yes |
-| **Remote SSH host** + local `eda-runtime serve --mirror-remote-clipboard` → `Ctrl+V` | ✅ **Clickable native card** | ✅ Yes |
-| **Type `@` → `EDA Bridge Runtime` → pick the top item** *(Windows / macOS / Linux)* | ✅ **Clickable native card** | ✅ Yes |
-| **Remote desktop (`mstsc` / RDP / VNC)** plain copy → `Ctrl+V` | ⚠️ **Plain Markdown link** *(remote desktop strips hidden HTML format)* | ✅ **Yes** (`eda.context` resolves it identically) |
-
 > **2-line daily rule (Windows, macOS & Linux controllers):**
 > - **DeepSeek Harness (`DSH`)**: `Ctrl+V` or `@` works identically everywhere (local or over `mstsc`/VNC) and always renders blue inline chips.
-> - **Codex Desktop / Codex VS Code**: local ADS or `/ui` `Ctrl+V` turns straight into a clickable card; over remote desktop (`mstsc`/VNC), plain `Ctrl+V` still works cleanly, or type **`@` → `EDA Bridge Runtime`** (newest capture is always on top) for a card—zero background clipboard hooks required.
+> - **Codex Desktop / Codex VS Code**: local ADS or `/ui` `Ctrl+V` turns straight into a clickable card; over remote desktop (`mstsc`/VNC), plain `Ctrl+V` still resolves cleanly via `eda.context`, or type **`@` → `EDA Bridge Runtime`** (newest capture is always on top) for a card. Full 5-scenario card table, link decoding & 11-client matrix: [EDA Bridge Runtime README](https://github.com/cottman99/eda-bridge-runtime#visual-showcase--how-to-read-cards-links--ui-v050a6).
 
 <p align="center">
   <img src="docs/assets/readme/v05-runtime-console.png" alt="EDA Bridge Runtime /ui management web console showing Connections, Active Jobs and Patches, and Recent Copies" width="760">
 </p>
 
-> **Reading links & `/ui` at a glance:** `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)` encodes `<Tool> · <Cell> · <Selection>` + canonical `eda://c/<id>` (`eda://live/<conn>` binds the active window directly without clicking `Copy for AI`). In `eda-runtime serve` → `/ui` (or the green **`● EDA`** button in DSH), manage **`CONNECTIONS`** (`COPY LIVE` / `TEST`), track **`ACTIVE JOBS & PATCHES`** (`CANCEL` / `ROLLBACK`), and re-copy **`RECENT COPIES`**. Full client matrix & decoding guide: [EDA Bridge Runtime README](https://github.com/cottman99/eda-bridge-runtime#visual-showcase--how-to-read-cards-links--ui-v050a5).
+> **Reading links & `/ui` at a glance:** `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)` encodes `<Tool> · <Cell> · <Selection>` + canonical `eda://c/<id>` (`eda://live/<conn>` binds the active window directly without clicking `Copy for AI`). In `eda-runtime serve` → `/ui` (or the green **`● EDA`** button in DSH), manage **`CONNECTIONS`** (`COPY LIVE` / `TEST`), track **`ACTIVE JOBS & PATCHES`** (`CANCEL` / `ROLLBACK`), and re-copy **`RECENT COPIES`**.
 
 ### Real Native ADS Outputs
 
@@ -77,23 +67,23 @@ flowchart LR
 > **Example engineering turn:**
 > ```text
 > You:   Tune R1 and C2 in [ADS · LNA_Stage1 · R1,C2](eda://c/7f3a9c) without saving,
->        then verify S11 and gain on an isolated copy (or run Momentum EM via adsMomWrapper).
+>        then run S11 and gain verification (or Momentum EM via adsMomWrapper).
 > Agent: Resolves eda://c/7f3a9c → inspects schematic read-only (eda.inspect) →
->        applies single-Ctrl+Z db_uu.Transaction edit (eda.live_patch) →
->        clones workspace for circuit / Momentum solve (eda.copy_solve) & reports verified metrics.
+>        applies single-Ctrl+Z db_uu.Transaction edit (eda.run mode="live") →
+>        runs detached in-place solve (mode="background", or opt-in mode="copy_solve") & reports verified metrics.
 > ```
 
 ---
 
-## 3-Minute Quick Start (`v0.5.0a5`)
+## 3-Minute Quick Start (`v0.5.0a6`)
 
 Prerequisites: licensed **Keysight ADS** (**ADS 2025+** stable; **ADS 2024 Update 2** preview), Windows or Linux ADS host (and Windows, macOS, or Linux controller), Python `>=3.10`.
 
 ### Option A — Single PC (AI Client + ADS on One Machine)
 
 ```console
-# 1. Install ads-agent-bridge + eda-runtime CLI together (aligned on 0.5.0a5)
-pipx install --include-deps "ads-agent-bridge==0.5.0a5"
+# 1. Install ads-agent-bridge + eda-runtime CLI together (Protocol v2)
+pipx install --include-deps "ads-agent-bridge==0.5.0a6"
 
 # 2. Discover your ADS installation, install DE/DDS Copy for AI addons & Skills
 ads-agent setup
@@ -105,17 +95,17 @@ eda-runtime doctor --probe
 
 ### Option B — Laptop AI Client (Windows / macOS / Linux) + Remote Linux ADS Server (SSH)
 
-1. **On the remote Linux ADS server**: `pipx install "ads-agent-bridge==0.5.0a5"` and run `ads-agent setup`.
-2. **On your laptop**: install `eda-bridge-runtime==0.5.0a5` and provision the SSH Worker Kernel in one command:
+1. **On the remote Linux ADS server**: `pipx install "ads-agent-bridge==0.5.0a6"` and run `ads-agent setup`.
+2. **On your laptop**: install `eda-bridge-runtime==0.5.0a6` and provision the SSH Worker Kernel in one command:
 
 ```console
-python -m pip install "eda-bridge-runtime==0.5.0a5"
+python -m pip install "eda-bridge-runtime==0.5.0a6"
 eda-runtime connect --ssh user@ads-host
 # Optional: start loopback /ui console, Streamable HTTP /mcp, or opt-in remote clipboard mirror
 eda-runtime serve --mirror-remote-clipboard
 ```
 
-No `pipx` or suitable Python yet? Use the versioned `v0.5.0a5` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a5/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a5/install.ps1).
+No `pipx` or suitable Python yet? Use the versioned `v0.5.0a6` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a6/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a6/install.ps1).
 
 ### Connect Any MCP Client
 
@@ -211,16 +201,16 @@ Machine-readable summary: [ads2027-v3-public-summary.json](docs/benchmarks/ads20
 
 <details>
 <summary><strong>1. Can AI edits overwrite or corrupt my open ADS schematic?</strong></summary>
-<p>No by default. <code>eda.live_patch</code> runs inside one native <code>db_uu.Transaction</code> (single <code>Ctrl+Z</code>) without implicit save, and reports honest rollback modes (<code>revert_unsaved</code>, <code>delete_branch</code>, or <code>manual_undo</code> when you already had unsaved edits). Sweeps, circuit solves, and Momentum EM runs execute inside isolated <code>eda.copy_solve</code> sibling clones.</p>
+<p>Pure live edits (<code>eda.run(mode="live")</code> / <code>eda.live_patch</code>) run inside one native <code>db_uu.Transaction</code> (single <code>Ctrl+Z</code>) without the bridge calling <code>save()</code>, and report honest rollback modes (<code>revert_unsaved</code>, <code>delete_branch</code>, or <code>manual_undo</code> when prior unsaved edits exist). Default background solves (<code>mode="background"</code>) run in-place without cloning the workspace and follow native ADS netlisting/simulation disk-save behavior. Because ADS hierarchies (cellviews, cells, testbenches, substrates) have no universal automatic branch rule, the bridge never guesses—to protect valuable results, copy/switch in ADS and click <code>Copy for AI</code>, or explicitly request <code>branch_name</code> / <code>mode="copy_solve"</code>.</p>
 </details>
 
 <details>
-<summary><strong>2. How do I upgrade cleanly from an earlier release to <code>v0.5.0a5</code>?</strong></summary>
-<p>Run <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a5"</code> followed by <code>ads-agent addon install</code> (which automatically prunes obsolete pre-v0.5 addon files) and restart ADS.</p>
+<summary><strong>2. How do I upgrade cleanly from an earlier release to <code>v0.5.0a6</code>?</strong></summary>
+<p>Run <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a6"</code> followed by <code>ads-agent addon install</code> (which automatically prunes obsolete pre-v0.5 addon files) and restart ADS.</p>
 </details>
 
 <details>
-<summary><strong>3. Where are Momentum EM helpers located in <code>v0.5.0a5</code>?</strong></summary>
+<summary><strong>3. Where are Momentum EM helpers located in <code>v0.5.0a6</code>?</strong></summary>
 <p><code>adsMomWrapper</code>, <code>run_momentum</code>, and <code>inspect_citi</code> are integrated directly into <code>ads_agent_bridge/helpers.py</code> and automatically exposed inside <code>eda.copy_solve</code> programs and AST SDK docs (<code>eda.docs</code>).</p>
 </details>
 

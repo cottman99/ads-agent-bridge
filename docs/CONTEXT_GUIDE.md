@@ -1,4 +1,4 @@
-# ADS Context Guide (`v0.5.0a5`)
+# ADS Context Guide (`v0.5.0a6`)
 
 ## Single-Action `Copy for AI` Workflow
 

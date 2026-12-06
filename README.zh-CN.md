@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>在 Keysight ADS 中右键点击 <em>Copy for AI</em>，粘贴一条紧凑 <code>eda://c/…</code> 短链接，即可安全完成单步 <code>Ctrl+Z</code> 实时修改或隔离副本电路 / Momentum EM 仿真。</strong>
+  <strong>在 Keysight ADS 中右键点击 <em>Copy for AI</em>，粘贴一条紧凑 <code>eda://c/…</code> 短链接，即可直连原工程完成单步 <code>Ctrl+Z</code> 实时修改、零复制原位求解，或按需隔离电路 / Momentum EM 仿真。</strong>
 </p>
 
 <p align="center">
@@ -20,7 +20,7 @@
   <img src="docs/assets/readme/v05-dsh-inline-chips.png" alt="DeepSeek Harness 对话框中混用本地 Keysight ADS 与远程 SSH HFSS 原生行内胶囊" width="820">
 </p>
 
-**ADS Agent Bridge（`v0.5.0a5`）** 是面向 **Keysight ADS** 的开源 **MCP 自动化桥接器**，覆盖 **Windows 与 Linux** 宿主机上的 **DE 原理图/版图/符号**、**Data Display Server（`DDS`）** 与 **Momentum EM**。搭配 [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)（`>=0.5.0a5,<0.6`，Protocol v2），可将运行在 **Windows、macOS 或 Linux** 主控端上的 **Codex Desktop App & VS Code**、**DeepSeek Harness**、**Claude Desktop**、**Claude Code**、**Gemini CLI**、**OpenCode**、**VS Code Chat**、**ZCode**、**WorkBuddy**、**Antigravity** 与 **Cursor** 精准对接至当前打开的 ADS 工程与框选器件。
+**ADS Agent Bridge（`v0.5.0a6`）** 是面向 **Keysight ADS** 的开源 **MCP 自动化桥接器**，覆盖 **Windows 与 Linux** 宿主机上的 **DE 原理图/版图/符号**、**Data Display Server（`DDS`）** 与 **Momentum EM**。搭配 [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)（`>=0.5.0a5,<0.6`，Protocol v2），可将运行在 **Windows、macOS 或 Linux** 主控端上的 **Codex Desktop App & VS Code**、**DeepSeek Harness**、**Claude Desktop**、**Claude Code**、**Gemini CLI**、**OpenCode**、**VS Code Chat**、**ZCode**、**WorkBuddy**、**Antigravity** 与 **Cursor** 精准对接至当前打开的 ADS 工程与框选器件。
 
 ---
 
@@ -39,7 +39,7 @@ flowchart LR
 
 ---
 
-## 实景效果 Showcase（`v0.5.0a5`）
+## 实景效果 Showcase（`v0.5.0a6`）
 
 ### Codex 与 DeepSeek Harness（`@` 与粘贴对照）及 `/ui` 管理网页
 
@@ -48,25 +48,15 @@ flowchart LR
 | ![Codex Desktop App 两步 @ 选择器展示红色 EDA Bridge Runtime 范围徽章、近期捕获与在线会话](docs/assets/readme/v05-codex-at-picker.png) | ![DeepSeek Harness @ 选择器置顶展示最近 ADS 与远程 SSH HFSS 捕获记录、在线会话与绿色 EDA 控制台按钮](docs/assets/readme/v05-dsh-at-picker.png) |
 | *本机 ADS / `/ui` 的 `Ctrl+V` 与 `@` → `EDA Bridge Runtime` 均直出可点击原生卡片。* | *直接输入 `@` 弹出顶部 `EDA` 分组，或任意场景 `Ctrl+V` 粘贴（含远程桌面）立即折叠为蓝色行内胶囊。* |
 
-#### Codex 里哪些场景会直接变卡片？（一眼看懂）
-
-| 你从哪里复制 / 怎么选 | 进 Codex 后的样子 | AI 能不能正常识别 |
-| :--- | :--- | :---: |
-| **本机** ADS 点 `Copy for AI` → `Ctrl+V` | ✅ **直接变可点击卡片** | ✅ 能 |
-| **`/ui` 管理网页**点 `COPY` / `COPY LIVE` → `Ctrl+V`（Windows / macOS / Linux 通用） | ✅ **直接变可点击卡片** | ✅ 能 |
-| **远端 SSH 服务器** + 本机开着 `eda-runtime serve --mirror-remote-clipboard` → `Ctrl+V` | ✅ **直接变可点击卡片** | ✅ 能 |
-| **在 Codex 里打 `@` → 选 `EDA Bridge Runtime` → 选第一条**（Windows / macOS / Linux 通用） | ✅ **直接变可点击卡片** | ✅ 能 |
-| **远程桌面（`mstsc` / RDP / VNC）**直接复制回来 → `Ctrl+V` | ⚠️ **纯文本链接**（远程桌面只传纯文字，会扔掉隐藏格式） | ✅ **一样能正常用**（`eda.context` 自动解析） |
-
 > **日常使用记住这 2 句（Windows / macOS / Linux 主控全适用）：**
 > - **在 DeepSeek Harness（`DSH`）里**：无论本机还是远程桌面，随便 **`Ctrl+V`** 或 **`@`**，全部自动变蓝色胶囊。
-> - **在 Codex Desktop / Codex VS Code 里**：本机复制或 `/ui` 网页复制直接 **`Ctrl+V`** 变卡片；连远程桌面（`mstsc`/VNC）时直接 **`Ctrl+V`** 也能用，想要卡片就打 **`@` → `EDA Bridge Runtime`** 选第一条（无需后台常驻监听程序）。
+> - **在 Codex Desktop / Codex VS Code 里**：本机 ADS 或 `/ui` 复制直接 **`Ctrl+V`** 变卡片；连远程桌面（`mstsc`/VNC）时直接 **`Ctrl+V`** 也能正常解析，想要卡片就打 **`@` → `EDA Bridge Runtime`** 选第一条。完整 5 场景速查表、链接解剖与 11 客户端实测矩阵见 [EDA Bridge Runtime 中文文档](https://github.com/cottman99/eda-bridge-runtime/blob/main/README.zh-CN.md#实景效果与卡片--链接--ui-解读指南v050a6)。
 
 <p align="center">
   <img src="docs/assets/readme/v05-runtime-console.png" alt="EDA Bridge Runtime /ui 管理网页展示 Connections 连接管理、Active Jobs & Patches 活跃任务与 Recent Copies 最近复制" width="760">
 </p>
 
-> **链接与 `/ui` 速读：** `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)` 表示 `<工具> · <Cell> · <选区>` 与规范快照 `eda://c/<id>`（`eda://live/<conn>` 则无需先点 `Copy for AI`，直接绑定当前在线窗口）。运行 `eda-runtime serve` 打开 `/ui`（或点 DSH 绿色 **`● EDA`** 按钮）即可管理 **`CONNECTIONS`**（`COPY LIVE` / `TEST`）、实时查看 **`ACTIVE JOBS & PATCHES`**（`CANCEL` / `ROLLBACK`）并一键重复制 **`RECENT COPIES`**。完整客户端实测矩阵与详细解读见 [EDA Bridge Runtime 中文文档](https://github.com/cottman99/eda-bridge-runtime/blob/main/README.zh-CN.md#实景效果与卡片--链接--ui-解读指南v050a5)。
+> **链接与 `/ui` 速读：** `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)` 表示 `<工具> · <Cell> · <选区>` 与规范快照 `eda://c/<id>`（`eda://live/<conn>` 则无需先点 `Copy for AI`，直接绑定当前在线窗口）。运行 `eda-runtime serve` 打开 `/ui`（或点 DSH 绿色 **`● EDA`** 按钮）即可管理 **`CONNECTIONS`**（`COPY LIVE` / `TEST`）、实时查看 **`ACTIVE JOBS & PATCHES`**（`CANCEL` / `ROLLBACK`）并一键重复制 **`RECENT COPIES`**。
 
 ### 原生 ADS 成果实拍
 
@@ -77,23 +67,23 @@ flowchart LR
 > **典型工程对话：**
 > ```text
 > 你：   在不保存原工程的前提下微调 [ADS · LNA_Stage1 · R1,C2](eda://c/7f3a9c) 中的 R1/C2，
->        然后在隔离副本上跑 S11 与增益验证（或通过 adsMomWrapper 跑 Momentum EM）。
+>        然后跑 S11 与增益验证（或通过 adsMomWrapper 跑 Momentum EM）。
 > Agent：解析 eda://c/7f3a9c → 只读检查原理图 (eda.inspect) →
->        单步 Ctrl+Z db_uu.Transaction 实时修改 (eda.live_patch) →
->        克隆独立副本跑电路 / Momentum 仿真 (eda.copy_solve) 并返回验收指标。
+>        单步 Ctrl+Z db_uu.Transaction 实时修改 (eda.run mode="live") →
+>        原位后台求解 (mode="background"，或按需 mode="copy_solve") 并返回验收指标。
 > ```
 
 ---
 
-## 3 分钟快速上手（`v0.5.0a5`）
+## 3 分钟快速上手（`v0.5.0a6`）
 
 环境要求：正版 **Keysight ADS**（**ADS 2025+** 稳定支持；**ADS 2024 Update 2** 预览），Windows 或 Linux ADS 宿主机（主控端支持 Windows / macOS / Linux），Python `>=3.10`。
 
 ### 场景 A — 本机单机模式（AI 客户端与 ADS 在同一台电脑）
 
 ```console
-# 1. 连带依赖安装 ads-agent-bridge 与 eda-runtime（对齐 0.5.0a5）
-pipx install --include-deps "ads-agent-bridge==0.5.0a5"
+# 1. 连带依赖安装 ads-agent-bridge 与 eda-runtime（Protocol v2）
+pipx install --include-deps "ads-agent-bridge==0.5.0a6"
 
 # 2. 自动发现 ADS、安装 DE/DDS 双端 Copy for AI 插件与 Skills
 ads-agent setup
@@ -105,17 +95,17 @@ eda-runtime doctor --probe
 
 ### 场景 B — 本地主控端（Windows / macOS / Linux）+ 远程 Linux ADS 服务器（SSH）
 
-1. **在远程 Linux ADS 服务器上**：`pipx install "ads-agent-bridge==0.5.0a5"` 并执行 `ads-agent setup`。
-2. **在本地主控电脑上**：安装 `eda-bridge-runtime==0.5.0a5`，一条命令完成 SSH Worker Kernel 分发与注册：
+1. **在远程 Linux ADS 服务器上**：`pipx install "ads-agent-bridge==0.5.0a6"` 并执行 `ads-agent setup`。
+2. **在本地主控电脑上**：安装 `eda-bridge-runtime==0.5.0a6`，一条命令完成 SSH Worker Kernel 分发与注册：
 
 ```console
-python -m pip install "eda-bridge-runtime==0.5.0a5"
+python -m pip install "eda-bridge-runtime==0.5.0a6"
 eda-runtime connect --ssh user@ads-host
 # 可选：启动本机 /ui 控制台、Streamable HTTP /mcp 或按需开启远程剪贴板镜像
 eda-runtime serve --mirror-remote-clipboard
 ```
 
-尚未配置 `pipx` 或合适 Python？可直接使用对应版本的 `v0.5.0a5` 一键引导脚本：[Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a5/install.sh) / [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a5/install.ps1)。
+尚未配置 `pipx` 或合适 Python？可直接使用对应版本的 `v0.5.0a6` 一键引导脚本：[Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a6/install.sh) / [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a6/install.ps1)。
 
 ### 接入任意 MCP 客户端
 
@@ -211,16 +201,16 @@ ADS Agent Bridge 在 5 个统一 MCP 工具（`eda.context`、`eda.docs`、`eda.
 
 <details>
 <summary><strong>1. AI 修改会覆盖或损坏我当前打开的 ADS 原理图吗？</strong></summary>
-<p>默认不会。<code>eda.live_patch</code> 运行在单次原生 <code>db_uu.Transaction</code>（一次 <code>Ctrl+Z</code>）内且绝不隐式保存，并诚实返回 <code>revert_unsaved</code>、<code>delete_branch</code> 或 <code>manual_undo</code>（已有未保存改动时绝不误删你的心血）；参数扫描、电路仿真与 Momentum EM 一律在 <code>eda.copy_solve</code> 独立兄弟副本中执行。</p>
+<p>纯编辑修改（<code>eda.run(mode="live")</code> / <code>eda.live_patch</code>）包裹在单次原生 <code>db_uu.Transaction</code>（一次 <code>Ctrl+Z</code>）内且桥接层绝不隐式保存，并诚实返回 <code>revert_unsaved</code>、<code>delete_branch</code> 或 <code>manual_undo</code>（已有未保存改动时绝不误删）。默认后台求解（<code>mode="background"</code>）直接在原工程上运行而不拷贝工程目录，并遵循 ADS 原生生成网表/仿真的落盘行为。由于 ADS 层次化工程（cellview、cell、testbench、衬底）不存在统一自动分支规则，桥接层绝不替你乱猜——需要留底时请在 ADS 内自行切好副本再点 <code>Copy for AI</code>，或明确指定 <code>branch_name</code> / <code>mode="copy_solve"</code>。</p>
 </details>
 
 <details>
-<summary><strong>2. 如何从早期版本干净升级到 <code>v0.5.0a5</code>？</strong></summary>
-<p>执行 <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a5"</code> 与 <code>ads-agent addon install</code>（自动剪除旧弹窗等过时插件文件），然后重启 ADS 即可。</p>
+<summary><strong>2. 如何从早期版本干净升级到 <code>v0.5.0a6</code>？</strong></summary>
+<p>执行 <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a6"</code> 与 <code>ads-agent addon install</code>（自动剪除旧弹窗等过时插件文件），然后重启 ADS 即可。</p>
 </details>
 
 <details>
-<summary><strong>3. <code>v0.5.0a5</code> 中的 Momentum EM 辅助接口在哪里？</strong></summary>
+<summary><strong>3. <code>v0.5.0a6</code> 中的 Momentum EM 辅助接口在哪里？</strong></summary>
 <p><code>adsMomWrapper</code>、<code>run_momentum</code> 与 <code>inspect_citi</code> 已完整合入 <code>ads_agent_bridge/helpers.py</code>，在 <code>eda.copy_solve</code> 脚本及本地 AST SDK 文档（<code>eda.docs</code>）中均可直接使用与检索。</p>
 </details>
 

@@ -3,7 +3,7 @@ requires-python = ">=3.10"
 
 [[package]]
 name = "ads-agent-bridge"
-version = "0.5.0a5"
+version = "0.5.0a6"
 source = { editable = "." }
 dependencies = [
     { name = "eda-bridge-runtime" },
