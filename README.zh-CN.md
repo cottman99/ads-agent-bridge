@@ -20,7 +20,9 @@
   <img src="docs/assets/readme/v05-dsh-inline-chips.png" alt="DeepSeek Harness 对话框中混用本地 Keysight ADS 与远程 SSH HFSS 原生行内胶囊" width="820">
 </p>
 
-**ADS Agent Bridge（`v0.5.0a6`）** 是面向 **Keysight ADS** 的开源 **MCP 自动化桥接器**，覆盖 **Windows 与 Linux** 宿主机上的 **DE 原理图/版图/符号**、**Data Display Server（`DDS`）** 与 **Momentum EM**。搭配 [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)（`>=0.5.0a5,<0.6`，Protocol v2），可将运行在 **Windows、macOS 或 Linux** 主控端上的 **Codex Desktop App & VS Code**、**DeepSeek Harness**、**Claude Desktop**、**Claude Code**、**Gemini CLI**、**OpenCode**、**VS Code Chat**、**ZCode**、**WorkBuddy**、**Antigravity** 与 **Cursor** 精准对接至当前打开的 ADS 工程与框选器件。
+**ADS Agent Bridge（`v0.5.0a6`）** 是面向 **Keysight ADS** 的开源 **MCP 自动化桥接器**，覆盖 **Windows 与 Linux** 宿主机上的 **DE 原理图/版图/符号**、**Data Display Server（`DDS`）** 与 **Momentum EM**。
+
+搭配 [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)（`>=0.5.0a5,<0.6`，Protocol v2），可将运行在 **Windows、macOS 或 Linux** 主控端上的 **11 款实机核验 AI 客户端**（涵盖 **Codex Desktop & VS Code**、**DeepSeek Harness**、**Claude Desktop / Code**、**Gemini CLI**、**OpenCode**、**VS Code Chat** 等）精准对接至当前打开的 ADS 工程与框选器件。
 
 ---
 
@@ -30,18 +32,38 @@
 flowchart LR
     A["1. 在 ADS DE / DDS 中框选对象\n右键点击 Copy for AI (<=50 ms)"] -->|"原子落盘 ~/.ads-agent/contexts/id.json\n+ [ADS · Cell · R1,C2](eda://c/7f3a9c)"| B["2. 在任意 AI 对话框粘贴或 @\n自由混排多窗口或远程 HFSS"]
     B -->|"Protocol v2\n快通道 + 执行通道"| C["3. 受监管官方 ADS 执行\neda.inspect / eda.live_patch / eda.copy_solve"]
-    C --> D["单步 Ctrl+Z db_uu.Transaction\n独立副本 hpeesofsim 与 Momentum EM\n宿主机本地同版本 ADS 文档"]
+    C --> D["单步 Ctrl+Z db_uu.Transaction\n原位或隔离 hpeesofsim 与 Momentum EM\n宿主机本地同版本 ADS 文档"]
 ```
 
 - **EDA 内唯一动作（`Copy for AI`）**：覆盖 ADS DE 画布右键、工程树右键（支持原生多选）、**Tools > ADS Agent** 以及 DDS 右键/菜单；彻底告别旧弹窗与暂存队列。
 - **自包含 `eda.context-ref/v1` 记录**：原子落盘 `cellview_fingerprint`、解析后的 ADS 版本（`eda_version`）、会话 PID/端口与所选对象至 `~/.ads-agent/contexts/<id>.json`（保留最近 200 条环形队列），默认复制原生胶囊链接 `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)`（可通过 `EDA_COPY_LINK_FORMAT=mcp-resource|eda|at` 切换）。
-- **全客户端丝滑兼容（零后台双格式剪贴板）**：通过 Qt `QMimeData` 同时写入 UTF-8 纯文本与安全回退伴随 HTML（可用 `EDA_COPY_HTML=0` 关闭）。在 **Codex Desktop App & Codex VS Code** 中，本机 ADS `Ctrl+V`、`/ui` 点 `COPY`、`--mirror-remote-clipboard` 与 **`@` → `EDA Bridge Runtime`** 均零插件直出原生可点击卡片（经远程桌面 `mstsc`/RDP/VNC 直接复制时粘贴为纯文本链接，AI 一样正常解析，或打 `@` 选第一条得卡片）；在 **DeepSeek Harness** 中，无论本机还是远程桌面，**`@`** 与 **`Ctrl+V` 粘贴**均秒变蓝色行内胶囊；**Claude Desktop**、**Claude Code CLI**、**Gemini CLI**、**OpenCode CLI**、**VS Code Chat**、**ZCode** 与 **WorkBuddy** 通过标准 **MCP Resources** 或 `eda.context` 无缝解析。
+- **全客户端丝滑兼容（零后台双格式剪贴板）**：通过 Qt `QMimeData` 同步写入 UTF-8 纯文本与安全回退伴随 HTML（可用 `EDA_COPY_HTML=0` 关闭）。**Codex Desktop & VS Code** 将本机 ADS/`/ui` `Ctrl+V` 与 **`@` → `EDA Bridge Runtime`** 直接转为可点击原生卡片；**DeepSeek Harness** 将 **`@`** 与 **`Ctrl+V` 粘贴**全场景秒变蓝色胶囊；**Claude / Gemini / OpenCode / VS Code Chat** 自动发现实时 **MCP Resources**。
 
 ---
 
-## 实景效果 Showcase（`v0.5.0a6`）
+## 实景效果 Showcase
 
-### Codex 与 DeepSeek Harness（`@` 与粘贴对照）及 `/ui` 管理网页
+### 1. 原生 ADS 2026 成果实拍（5.8 GHz 三阶切比雪夫带通滤波器）
+
+| 原生 ADS 原理图（`rf_demo_lib:BPF_5p8GHz`） | 留在工程内可继续编辑的原生 DDS（`S21`/`S11` + 史密斯圆图） |
+| :---: | :---: |
+| ![Keysight ADS 2026 原生 5.8 GHz 三阶切比雪夫带通滤波器原理图](docs/assets/readme/ads-native-schematic.png) | ![Keysight ADS 2026 原生 DDS 窗口展示 ADS Agent 菜单、5.8 GHz 标记点、S21/S11 曲线与史密斯圆图](docs/assets/readme/ads-native-dds.png) |
+
+> **典型工程对话：**
+> ```text
+> 你：   在不保存原工程的前提下微调 [ADS · BPF_5p8GHz · L1,C1](eda://c/7f3a9c) 的 L1/C1，
+>        跑 2–10 GHz S 参数验证（或通过 adsMomWrapper 跑 Momentum EM），
+>        并在工程内留下包含 S21/S11 与史密斯圆图的可编辑 DDS。
+> Agent：解析 eda://c/7f3a9c → 只读检查原理图 (eda.inspect) →
+>        单步 Ctrl+Z db_uu.Transaction 实时修改 (eda.run mode="live") →
+>        后台求解 (mode="background"，或按需 mode="copy_solve") 并返回验收指标。
+> ```
+
+### 2. 原生粘贴卡片、`@` 选择器与 `/ui` 管理网页
+
+<p align="center">
+  <img src="docs/assets/readme/v05-codex-paste-cards.png" alt="Codex Desktop 输入框内 Ctrl+V 粘贴 Copy for AI 链接零插件直出可点击红色 resourceMention 卡片" width="800">
+</p>
 
 | Codex Desktop App — 两步 `@`（`@` → `EDA Bridge Runtime`） | DeepSeek Harness（`DSH`）— 一步 `@` + 粘贴即变胶囊 |
 | :---: | :---: |
@@ -50,7 +72,7 @@ flowchart LR
 
 > **日常使用记住这 2 句（Windows / macOS / Linux 主控全适用）：**
 > - **在 DeepSeek Harness（`DSH`）里**：无论本机还是远程桌面，随便 **`Ctrl+V`** 或 **`@`**，全部自动变蓝色胶囊。
-> - **在 Codex Desktop / Codex VS Code 里**：本机 ADS 或 `/ui` 复制直接 **`Ctrl+V`** 变卡片；连远程桌面（`mstsc`/VNC）时直接 **`Ctrl+V`** 也能正常解析，想要卡片就打 **`@` → `EDA Bridge Runtime`** 选第一条。完整 5 场景速查表、链接解剖与 11 客户端实测矩阵见 [EDA Bridge Runtime 中文文档](https://github.com/cottman99/eda-bridge-runtime/blob/main/README.zh-CN.md#实景效果与卡片--链接--ui-解读指南v050a6)。
+> - **在 Codex Desktop / Codex VS Code 里**：本机 ADS 或 `/ui` 复制直接 **`Ctrl+V`** 变卡片；连远程桌面（`mstsc`/VNC）时直接 **`Ctrl+V`** 也能正常解析，想要卡片就打 **`@` → `EDA Bridge Runtime`** 选第一条。完整 5 场景速查表、链接解剖与 11 客户端实测矩阵见 [EDA Bridge Runtime 中文文档](https://github.com/cottman99/eda-bridge-runtime/blob/main/README.zh-CN.md#实景效果与卡片--链接--ui-解读指南)。
 
 <p align="center">
   <img src="docs/assets/readme/v05-runtime-console.png" alt="EDA Bridge Runtime /ui 管理网页展示 Connections 连接管理、Active Jobs & Patches 活跃任务与 Recent Copies 最近复制" width="760">
@@ -58,24 +80,9 @@ flowchart LR
 
 > **链接与 `/ui` 速读：** `[ADS · LNA_Stage1 · R1,C2](mcp-resource://eda-bridge-runtime/eda%3A%2F%2Fc%2F7f3a9c)` 表示 `<工具> · <Cell> · <选区>` 与规范快照 `eda://c/<id>`（`eda://live/<conn>` 则无需先点 `Copy for AI`，直接绑定当前在线窗口）。运行 `eda-runtime serve` 打开 `/ui`（或点 DSH 绿色 **`● EDA`** 按钮）即可管理 **`CONNECTIONS`**（`COPY LIVE` / `TEST`）、实时查看 **`ACTIVE JOBS & PATCHES`**（`CANCEL` / `ROLLBACK`）并一键重复制 **`RECENT COPIES`**。
 
-### 原生 ADS 成果实拍
-
-| 原生 ADS 原理图（真实窗口截屏） | 留在工程内可继续编辑的原生 DDS 报告 |
-| :---: | :---: |
-| ![公开验收构建的原生 ADS 原理图](docs/assets/readme/ads-native-schematic.png) | ![原生 ADS DDS 报告页面](docs/assets/readme/ads-native-dds.png) |
-
-> **典型工程对话：**
-> ```text
-> 你：   在不保存原工程的前提下微调 [ADS · LNA_Stage1 · R1,C2](eda://c/7f3a9c) 中的 R1/C2，
->        然后跑 S11 与增益验证（或通过 adsMomWrapper 跑 Momentum EM）。
-> Agent：解析 eda://c/7f3a9c → 只读检查原理图 (eda.inspect) →
->        单步 Ctrl+Z db_uu.Transaction 实时修改 (eda.run mode="live") →
->        原位后台求解 (mode="background"，或按需 mode="copy_solve") 并返回验收指标。
-> ```
-
 ---
 
-## 3 分钟快速上手（`v0.5.0a6`）
+## 3 分钟快速上手
 
 环境要求：正版 **Keysight ADS**（**ADS 2025+** 稳定支持；**ADS 2024 Update 2** 预览），Windows 或 Linux ADS 宿主机（主控端支持 Windows / macOS / Linux），Python `>=3.10`。
 
@@ -91,6 +98,12 @@ ads-agent setup
 # 3. 注册本机 ADS 至 EDA Bridge Runtime 并探测 Protocol v2
 eda-runtime connect --local
 eda-runtime doctor --probe
+```
+
+正常就绪时 `eda-runtime doctor --probe` 输出如下：
+
+```text
+[OK] ads-local     local · ads_agent_bridge 0.5.0a6 · eda-bridge.protocol/v2 (13 ops)
 ```
 
 ### 场景 B — 本地主控端（Windows / macOS / Linux）+ 远程 Linux ADS 服务器（SSH）
@@ -124,7 +137,7 @@ eda-runtime serve --mirror-remote-clipboard
 
 ### 干净升级与常用宿主机 CLI
 
-`ads-agent addon install` 升级时会自动剪除旧版本遗留的 `.py`/`.pyc` 文件（如旧 v0.3 弹窗文件），并严格仅拷贝 5 个纯标准库 `execution_kernel` 模块（`admission.py`、`errors.py`、`lease.py`、`native_program.py`、`python_execution.py`）：
+`ads-agent addon install` 升级时会自动剪除旧版本遗留的 `.py`/`.pyc` 文件，并严格仅拷贝 5 个纯标准库 `execution_kernel` 模块（`admission.py`、`errors.py`、`lease.py`、`native_program.py`、`python_execution.py`）：
 
 ```console
 ads-agent --pretty doctor
