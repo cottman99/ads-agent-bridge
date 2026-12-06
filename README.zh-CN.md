@@ -20,9 +20,9 @@
   <img src="docs/assets/readme/v05-dsh-inline-chips.png" alt="DeepSeek Harness 对话框中混用本地 Keysight ADS 与远程 SSH HFSS 原生行内胶囊" width="820">
 </p>
 
-**ADS Agent Bridge（`v0.5.0a6`）** 是面向 **Keysight ADS** 的开源 **MCP 自动化桥接器**，覆盖 **Windows 与 Linux** 宿主机上的 **DE 原理图/版图/符号**、**Data Display Server（`DDS`）** 与 **Momentum EM**。
+**ADS Agent Bridge（`v0.6.0a1`）** 是面向 **Keysight ADS** 的开源 **MCP 自动化桥接器**，覆盖 **Windows 与 Linux** 宿主机上的 **DE 原理图/版图/符号**、**Data Display Server（`DDS`）** 与 **Momentum EM**。
 
-搭配 [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)（`>=0.5.0a5,<0.6`，Protocol v2），可将运行在 **Windows、macOS 或 Linux** 主控端上的 **11 款实机核验 AI 客户端**（涵盖 **Codex Desktop & VS Code**、**DeepSeek Harness**、**Claude Desktop / Code**、**Gemini CLI**、**OpenCode**、**VS Code Chat** 等）精准对接至当前打开的 ADS 工程与框选器件。
+搭配 [EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime)（`>=0.5.0a5,<0.7`，Protocol v2），可将运行在 **Windows、macOS 或 Linux** 主控端上的 **11 款实机核验 AI 客户端**（涵盖 **Codex Desktop & VS Code**、**DeepSeek Harness**、**Claude Desktop / Code**、**Gemini CLI**、**OpenCode**、**VS Code Chat** 等）精准对接至当前打开的 ADS 工程与框选器件。
 
 ---
 
@@ -90,7 +90,7 @@ flowchart LR
 
 ```console
 # 1. 连带依赖安装 ads-agent-bridge 与 eda-runtime（Protocol v2）
-pipx install --include-deps "ads-agent-bridge==0.5.0a6"
+pipx install --include-deps "ads-agent-bridge==0.6.0a1"
 
 # 2. 自动发现 ADS、安装 DE/DDS 双端 Copy for AI 插件与 Skills
 ads-agent setup
@@ -103,22 +103,22 @@ eda-runtime doctor --probe
 正常就绪时 `eda-runtime doctor --probe` 输出如下：
 
 ```text
-[OK] ads-local     local · ads_agent_bridge 0.5.0a6 · eda-bridge.protocol/v2 (13 ops)
+[OK] ads-local     local · ads_agent_bridge 0.6.0a1 · eda-bridge.protocol/v2 (13 ops)
 ```
 
 ### 场景 B — 本地主控端（Windows / macOS / Linux）+ 远程 Linux ADS 服务器（SSH）
 
-1. **在远程 Linux ADS 服务器上**：`pipx install "ads-agent-bridge==0.5.0a6"` 并执行 `ads-agent setup`。
-2. **在本地主控电脑上**：安装 `eda-bridge-runtime==0.5.0a6`，一条命令完成 SSH Worker Kernel 分发与注册：
+1. **在远程 Linux ADS 服务器上**：`pipx install "ads-agent-bridge==0.6.0a1"` 并执行 `ads-agent setup`。
+2. **在本地主控电脑上**：安装 `eda-bridge-runtime==0.6.0a1`，一条命令完成 SSH Worker Kernel 分发与注册：
 
 ```console
-python -m pip install "eda-bridge-runtime==0.5.0a6"
+python -m pip install "eda-bridge-runtime==0.6.0a1"
 eda-runtime connect --ssh user@ads-host
 # 可选：启动本机 /ui 控制台、Streamable HTTP /mcp 或按需开启远程剪贴板镜像
 eda-runtime serve --mirror-remote-clipboard
 ```
 
-尚未配置 `pipx` 或合适 Python？可直接使用对应版本的 `v0.5.0a6` 一键引导脚本：[Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a6/install.sh) / [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.5.0a6/install.ps1)。
+尚未配置 `pipx` 或合适 Python？可直接使用对应版本的 `v0.6.0a1` 一键引导脚本：[Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a1/install.sh) / [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a1/install.ps1)。
 
 ### 接入任意 MCP 客户端
 
@@ -218,14 +218,14 @@ ADS Agent Bridge 在 5 个统一 MCP 工具（`eda.context`、`eda.docs`、`eda.
 </details>
 
 <details>
-<summary><strong>2. 如何从早期版本干净升级到 <code>v0.5.0a6</code>？</strong></summary>
-<p>执行 <code>pipx install --include-deps --force "ads-agent-bridge==0.5.0a6"</code> 与 <code>ads-agent addon install</code>（自动剪除旧弹窗等过时插件文件），然后重启 ADS 即可。</p>
+<summary><strong>2. 如何从早期版本干净升级到 <code>v0.6.0a1</code>？</strong></summary>
+<p>执行 <code>pipx install --include-deps --force "ads-agent-bridge==0.6.0a1"</code> 与 <code>ads-agent addon install</code>（自动剪除旧弹窗等过时插件文件），然后重启 ADS 即可。</p>
 </details>
 
 <details>
-<summary><strong>3. <code>v0.5.0a6</code> 中的 Momentum EM 辅助接口在哪里？</strong></summary>
+<summary><strong>3. <code>v0.6.0a1</code> 中的 Momentum EM 辅助接口在哪里？</strong></summary>
 <p><code>adsMomWrapper</code>、<code>run_momentum</code> 与 <code>inspect_citi</code> 已完整合入 <code>ads_agent_bridge/helpers.py</code>，在 <code>eda.copy_solve</code> 脚本及本地 AST SDK 文档（<code>eda.docs</code>）中均可直接使用与检索。</p>
 </details>
 
 - **文档**：[ADS 上下文指南（`Copy for AI`）](docs/CONTEXT_GUIDE.md) · [CLI 命令参考](docs/CLI_REFERENCE.md) · [能力边界矩阵](docs/CAPABILITY_MATRIX.md) · [架构设计](docs/ARCHITECTURE.md) · [更新日志](CHANGELOG.md)
-- **生态仓库**：[EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime) · [AnsysEM Agent Bridge](https://github.com/cottman99/ansysem-agent-bridge)
+- **生态仓库**：[EDA Bridge Runtime](https://github.com/cottman99/eda-bridge-runtime) · [Virtuoso Agent Bridge](https://github.com/cottman99/virtuoso-agent-bridge) · [AnsysEM Agent Bridge](https://github.com/cottman99/ansysem-agent-bridge)

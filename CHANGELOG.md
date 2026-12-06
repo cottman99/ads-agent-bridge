@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0a1 - 2026-12-06
+
+- **Compatible with `eda-bridge-runtime` v0.6 (`>=0.5.0a5,<0.7`)**: Relax upper dependency bound from `<0.6` to `<0.7` so `ads-agent-bridge`, `ansysem-agent-bridge`, and `virtuoso-agent-bridge` co-install cleanly in one environment alongside `eda-bridge-runtime==0.6.0a1`.
+- **Ecosystem cross-links**: Added [Virtuoso Agent Bridge](https://github.com/cottman99/virtuoso-agent-bridge) across bilingual `README.md` / `README.zh-CN.md`.
+
 ## 0.5.0a6 - 2026-12-06
 
 - **Honest execution & user-owned isolation across `README.md`, `README.zh-CN.md`, `docs/CONTEXT_GUIDE.md`, and `ads-agent-bridge` Skill**:
