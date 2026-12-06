@@ -8,8 +8,12 @@ import urllib.parse
 from typing import Any
 
 try:
-    from .context import format_copy_link
+    from .context import build_copy_html, format_copy_link
 except ImportError:
+
+    def build_copy_html(copy_text: str, *, server_name: str | None = None) -> str | None:
+        del copy_text, server_name
+        return None
 
     def format_copy_link(
         context_id: str,
@@ -38,12 +42,16 @@ except ImportError:
 
 
 try:
-    from PySide6 import QtWidgets
+    from PySide6 import QtCore, QtWidgets
 except ImportError:
     try:
-        from PySide2 import QtWidgets
+        from PySide2 import QtCore, QtWidgets
     except ImportError:
-        from qtpy import QtWidgets
+        try:
+            from qtpy import QtCore, QtWidgets
+        except ImportError:
+            QtCore = None
+            from qtpy import QtWidgets
 
 
 MENU_NAME = "ADS Agent"
@@ -133,13 +141,24 @@ class ContextUi:
 
         return wrapped
 
-    def _copy_to_clipboard(self, text: str) -> bool:
+    def _copy_to_clipboard(self, text: str, *, html: str | None = None) -> bool:
         application = QtWidgets.QApplication.instance()
         if application is None:
             return False
         clipboard = application.clipboard()
         if clipboard is None:
             return False
+        if (
+            html
+            and QtCore is not None
+            and hasattr(QtCore, "QMimeData")
+            and hasattr(clipboard, "setMimeData")
+        ):
+            mime = QtCore.QMimeData()
+            mime.setText(text)
+            mime.setHtml(html)
+            clipboard.setMimeData(mime)
+            return True
         clipboard.setText(text)
         return True
 
@@ -147,7 +166,8 @@ class ContextUi:
         cid = str(context_ref.get("id") or "")
         label = str(context_ref.get("label") or "")
         copy_text = format_copy_link(cid, label) if cid and label else str(context_ref["markdown"])
-        self._copy_to_clipboard(copy_text)
+        copy_html = build_copy_html(copy_text)
+        self._copy_to_clipboard(copy_text, html=copy_html)
         print(f"ADS Agent context copied: {copy_text}")
         return context_ref
 
