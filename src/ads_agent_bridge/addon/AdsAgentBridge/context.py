@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import datetime as _datetime
 import hashlib
+import html as _html
 import json
 import os
 import re
@@ -31,10 +32,14 @@ DEFAULT_COPY_LINK_FORMAT = "mcp-resource"
 VALID_COPY_LINK_FORMATS: tuple[str, ...] = ("mcp-resource", "eda", "at")
 
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]\n]+)\]\((eda://c/([a-z0-9]{6,16}))\)")
+MCP_RESOURCE_LINK_RE = re.compile(
+    r"^\[([^\]\n]+)\]\((mcp-resource://([^/\s)]+)/([^\s)?]+)(?:\?[^\s)]*)?)\)$"
+)
 MCP_RESOURCE_URI_RE = re.compile(r"\bmcp-resource://([^/\s)]+)/([^\s)?]+)(?:\?[^\s)]*)?")
 AT_MENTION_URI_RE = re.compile(r"@[^\s:]+:(eda://c/([a-z0-9]{6,16}))\b")
 BARE_URI_RE = re.compile(r"\beda://c/([a-z0-9]{6,16})\b")
 CONTEXT_ID_RE = re.compile(r"^[a-z0-9]{6,16}$")
+_FALSE_ENV_VALUES = frozenset({"0", "false", "no", "off"})
 
 MAX_MEMORY_CONTEXTS = 64
 MAX_SELECTION_ITEMS = 50
@@ -135,6 +140,48 @@ def format_copy_link(
     encoded_server = urllib.parse.quote(eff_server, safe="")
     encoded_uri = urllib.parse.quote(uri, safe="")
     return f"[{clean_label}](mcp-resource://{encoded_server}/{encoded_uri})"
+
+
+def copy_html_enabled() -> bool:
+    """Return True unless ``EDA_COPY_HTML`` explicitly opts out of companion HTML."""
+    return os.environ.get("EDA_COPY_HTML", "").strip().lower() not in _FALSE_ENV_VALUES
+
+
+def build_copy_html(copy_text: str, *, server_name: str | None = None) -> str | None:
+    """Build a fallback-preserving Codex ``resourceMention`` HTML span for a copied link."""
+    if not copy_html_enabled():
+        return None
+    raw = str(copy_text or "").strip()
+    if not raw:
+        return None
+    eff_server = (
+        server_name or os.environ.get("EDA_MCP_SERVER_NAME") or DEFAULT_MCP_SERVER_NAME
+    ).strip() or DEFAULT_MCP_SERVER_NAME
+    title = ""
+    server = eff_server
+    resource_uri = ""
+    mcp_match = MCP_RESOURCE_LINK_RE.fullmatch(raw)
+    if mcp_match is not None:
+        title = mcp_match.group(1).strip()
+        server = urllib.parse.unquote(mcp_match.group(3)).strip() or eff_server
+        resource_uri = urllib.parse.unquote(mcp_match.group(4)).strip()
+    else:
+        eda_match = MARKDOWN_LINK_RE.fullmatch(raw)
+        if eda_match is None:
+            return None
+        title = eda_match.group(1).strip()
+        resource_uri = eda_match.group(2).strip()
+    if not (title and server and resource_uri.startswith("eda://")):
+        return None
+    return (
+        "<span"
+        f' resource-mention-resource-uri="{_html.escape(resource_uri, quote=True)}"'
+        f' resource-mention-server="{_html.escape(server, quote=True)}"'
+        f' resource-mention-title="{_html.escape(title, quote=True)}"'
+        ">"
+        f"{_html.escape(raw, quote=False)}"
+        "</span>"
+    )
 
 
 def extract_context_id(value: str) -> str:

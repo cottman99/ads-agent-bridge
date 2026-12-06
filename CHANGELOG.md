@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0a4 - 2026-12-06
+
+- **Dual-format fallback-preserving clipboard in ADS `Copy for AI` (`context.py` + `context_ui.py`)**: Write both `text/plain` and companion `<span resource-mention-resource-uri="eda://c/<id>" resource-mention-server="..." resource-mention-title="...">[Label](mcp-resource://…)</span>` `text/html` via Qt `QMimeData` (works natively on Windows & Linux DE/DDS; opt-out via `EDA_COPY_HTML=0`).
+  - `Ctrl+V` pasting into **Codex Desktop App & Codex VS Code** now collapses directly into native clickable `resourceMention` cards, with zero side effects on DeepSeek Harness (`DSH`), Claude Desktop, ZCode, WorkBuddy, or CLIs.
+- Require `eda-bridge-runtime>=0.5.0a4,<0.6`.
+
 ## 0.5.0a3 - 2026-12-06
 
 - Fix read-only live ADS probing (`bridge.info` / `session_info`) and `eda.inspect` failing with `ValueError: Native execution requires a Worker admission ticket`: skip admission ticket validation and propagation when `leases` is empty.
