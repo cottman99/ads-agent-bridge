@@ -3,7 +3,7 @@ requires-python = ">=3.10"
 
 [[package]]
 name = "ads-agent-bridge"
-version = "0.5.0a6"
+version = "0.6.0a1"
 source = { editable = "." }
 dependencies = [
     { name = "eda-bridge-runtime" },
@@ -23,7 +23,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "beautifulsoup4", marker = "extra == 'rich'", specifier = ">=4.12,<5" },
-    { name = "eda-bridge-runtime", specifier = ">=0.5.0a5,<0.6" },
+    { name = "eda-bridge-runtime", specifier = ">=0.5.0a5,<0.7" },
     { name = "html2text", marker = "extra == 'rich'", specifier = ">=2024.2.26,<2027" },
     { name = "pillow", marker = "extra == 'rich'", specifier = ">=11.2.1,<13" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=8,<10" },
