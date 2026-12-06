@@ -1,4 +1,4 @@
-# ADS Context Guide (`v0.5.0a4`)
+# ADS Context Guide (`v0.5.0a5`)
 
 ## Single-Action `Copy for AI` Workflow
 
@@ -25,7 +25,7 @@
 
 | Client | `@` / Picker | `Ctrl+V` Paste of `[Label](mcp-resource://…)` |
 | :--- | :--- | :--- |
-| **Codex Desktop App & Codex VS Code** | Two-step `@` → `EDA Bridge Runtime` inserts clickable `resourceMention` cards (`openai/mentions`) | Auto-collapses into clickable `resourceMention` cards (`v0.5.0a4` Qt `QMimeData` HTML + `text/plain`; opt-out `EDA_COPY_HTML=0`) |
+| **Codex Desktop App & Codex VS Code** | Two-step `@` → `EDA Bridge Runtime` inserts clickable `resourceMention` cards (`openai/mentions`) on Windows, macOS, and Linux | Auto-collapses into clickable `resourceMention` cards from local ADS (`QMimeData` HTML + `text/plain`; opt-out `EDA_COPY_HTML=0`), `/ui` `COPY`, or `--mirror-remote-clipboard`. Over remote desktop (`mstsc`/RDP/VNC), plain `Ctrl+V` forwards text only (still resolved cleanly by `eda.context`), or use `@` → `EDA Bridge Runtime` (newest capture on top) for a card |
 | **DeepSeek Harness (`0.2.2-rc.5+`)** | One-step `@` lists top `EDA` section (captures + live sessions) | Auto-collapses immediately into blue inline chips (`ReferenceChipNode`) |
 | **Claude Code CLI / Gemini CLI / OpenCode CLI** | `@` completes live MCP Resources (`list_changed` refresh); OpenCode renders TUI `extmark` badges | Plain text (`eda.context`); set `EDA_COPY_LINK_FORMAT=at` for `@server:uri` auto-read paste in Claude Code / Gemini CLI |
 | **VS Code Native Chat** | `Add Context → MCP Resources` pill + `/mcp.eda-bridge-runtime.*` prompts | Plain text; resolved cleanly by `eda.context` |
