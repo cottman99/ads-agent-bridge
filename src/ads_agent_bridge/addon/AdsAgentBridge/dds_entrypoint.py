@@ -12,7 +12,7 @@ from pathlib import Path
 
 _MODULE_DIR = Path(inspect.getfile(lambda: None)).resolve().parent
 if str(_MODULE_DIR) not in sys.path:
-    sys.path.insert(0, str(_MODULE_DIR))
+    sys.path.append(str(_MODULE_DIR))
 
 try:
     from .entrypoint_common import setup_profile, shutdown_profile

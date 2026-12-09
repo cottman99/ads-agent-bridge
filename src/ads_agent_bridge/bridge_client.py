@@ -47,8 +47,10 @@ def list_sessions(profile: str | None = None) -> list[dict[str, Any]]:
     return sessions
 
 
-def select_session(slot: str | None, profile: str) -> dict[str, Any]:
+def select_session(slot: str | None, profile: str, *, pid: int | None = None) -> dict[str, Any]:
     candidates = _load_sessions(profile)
+    if pid is not None:
+        candidates = [item for item in candidates if item.get("pid") == pid]
     if slot:
         normalized_slot = normalize_slot(slot)
         candidates = [item for item in candidates if item.get("slot") == normalized_slot]
