@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0a2 - 2026-12-09
+
+- **Retire fragile in-place programmatic rollback**: Return explicit `unsupported_operation` on `eda.rollback` while preserving `db_uu.Transaction` for native single-`Ctrl+Z`; on validation failure, preserve the live state with `partial_mutation_possible=True`.
+- **3-mode `save_policy` & honest post-execution observations**: Support `user_approval`, `agent_decided`, and DE `auto_save` (single-cellview save after success/validation, never re-running on save failure), reporting `source_disk_state`, `target_dirty`, and `save_result`.
+- **Safer `branch_name` contract**: Conflict-fail if the target branch cell already exists rather than silently reusing/overwriting; depend on `eda-bridge-runtime>=0.6.0a2,<0.7`.
+
 ## 0.6.0a1 - 2026-12-06
 
 - **Compatible with `eda-bridge-runtime` v0.6 (`>=0.5.0a5,<0.7`)**: Relax upper dependency bound from `<0.6` to `<0.7` so `ads-agent-bridge`, `ansysem-agent-bridge`, and `virtuoso-agent-bridge` co-install cleanly in one environment alongside `eda-bridge-runtime==0.6.0a1`.

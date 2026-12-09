@@ -135,7 +135,7 @@ def test_live_inspect_skips_transaction_and_supports_snippet_or_run_fn() -> None
     assert res_snippet["result"] == {"ok": True}
 
 
-def test_live_patch_wraps_transaction_and_rolls_back_clean_design() -> None:
+def test_live_patch_wraps_transaction_and_retires_rollback() -> None:
     design = _FakeDesign()
     rt = _Runtime("de", "patch_slot")
     rt.namespace["de"] = SimpleNamespace(
@@ -166,16 +166,17 @@ def test_live_patch_wraps_transaction_and_rolls_back_clean_design() -> None:
             "patch_id": "p_undo_1",
         }
     )
-    assert res["rollback_mode"] == "revert_unsaved"
-    assert res["rollback_scope"] == "patch_only"
+    assert res["rollback_mode"] == "manual_undo"
+    assert res["rollback_scope"] == "manual_undo"
     assert design.instances["R1"].parameters["R"].value == "75 Ohm"
 
-    rb = rt._eda_live_rollback({"patch_id": "p_undo_1"})
-    assert rb["rolled_back"] is True
-    assert rb["rollback_mode"] == "revert_unsaved"
-    assert rb["fingerprint_restored"] is True
-    assert rb["after_fingerprint"] == pre_fp
-    assert design.instances["R1"].parameters["R"].value == "50 Ohm"
+    assert len(design._undo_stack) == 1
+    with pytest.raises(
+        ExecutionError, match="In-place programmatic rollback has been retired"
+    ) as exc:
+        rt._eda_live_rollback({"patch_id": "p_undo_1"})
+    assert exc.value.code == "unsupported_operation"
+    assert compute_cellview_fingerprint(design) != pre_fp
     assert "StopIteration" in _error(StopIteration())["error"]
 
 
@@ -209,7 +210,7 @@ def test_live_patch_dirty_design_reports_honest_manual_undo_and_protects_unsaved
         lambda cvs=None: {"demo_lib:coupler:layout": read_only_handle},
     )
 
-    # 1. Clean before patch -> revert_unsaved / patch_only
+    # 1. Clean designs also use native Ctrl+Z.
     res_clean = rt._eda_live_run(
         {
             "mode": "live_patch",
@@ -226,11 +227,11 @@ def test_live_patch_dirty_design_reports_honest_manual_undo_and_protects_unsaved
         }
     )
     assert res_clean["pre_modified"] is False
-    assert res_clean["rollback_mode"] == "revert_unsaved"
-    assert res_clean["rollback_scope"] == "patch_only"
-    assert "rollback_warning" not in res_clean
+    assert res_clean["rollback_mode"] == "manual_undo"
+    assert res_clean["rollback_scope"] == "manual_undo"
+    assert "Ctrl+Z" in res_clean["rollback_warning"]
 
-    # 2. Already modified before patch -> honest manual_undo mode + warning; rollback refuses destructive revert
+    # 2. Prior unsaved edits remain protected.
     modified_flag["dirty"] = 1
     res_dirty = rt._eda_live_run(
         {
@@ -249,9 +250,8 @@ def test_live_patch_dirty_design_reports_honest_manual_undo_and_protects_unsaved
     assert res_dirty["rollback_scope"] == "manual_undo"
     assert "Ctrl+Z" in res_dirty["rollback_warning"]
 
-    rb_dirty = rt._eda_live_rollback({"patch_id": "p_dirty_2"})
-    assert rb_dirty["rolled_back"] is False
-    assert rb_dirty["rollback_mode"] == "manual_undo"
+    with pytest.raises(ExecutionError, match="retired"):
+        rt._eda_live_rollback({"patch_id": "p_dirty_2"})
     assert design.instances["R1"].parameters["R"].value == "80 Ohm"
 
     # 3. Validation failure while pre_modified=True must NOT call revert_design()
@@ -269,12 +269,11 @@ def test_live_patch_dirty_design_reports_honest_manual_undo_and_protects_unsaved
                 "patch_id": "p_dirty_fail_3",
             }
         )
-    assert exc_info.value.evidence["auto_reverted"] is False
-    assert exc_info.value.evidence["cleanup_skipped_reason"] == "design_had_prior_unsaved_edits"
+    assert exc_info.value.evidence["partial_mutation_possible"] is True
     assert design.instances["R1"].parameters["R"].value == "90 Ohm"
 
 
-def test_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) -> None:
+def test_branch_design_save_conflict_and_validation_preserves_branch(monkeypatch) -> None:
     source_design = _FakeDesign()
     source_saved = {"count": 0}
     source_design.save_design = lambda: source_saved.__setitem__("count", source_saved["count"] + 1)  # type: ignore[attr-defined]
@@ -368,37 +367,33 @@ def test_branch_design_save_reuse_and_delete_branch_rollback(monkeypatch) -> Non
             "patch_id": "p_br_1",
         }
     )
-    assert r1["rollback_mode"] == "delete_branch"
-    assert r1["rollback_scope"] == "atomic_branch"
+    assert r1["rollback_mode"] == "manual_undo"
+    assert r1["rollback_scope"] == "manual_undo"
     assert r1["branch_name"] == "coupler_br"
     assert source_saved["count"] == 0
     assert source_design.instances["R1"].parameters["R"].value == "50 Ohm"
     assert created_cells["coupler_br"]._saved == 1
     assert created_cells["coupler_br"]._closed == 1
 
-    r2 = rt._eda_live_run(
-        {
-            "mode": "live_patch",
-            "branch_name": "coupler_br",
-            "code": "def run(api, context):\n    return {'seen': context['design'].instances['R1'].parameters['R'].value}\n",
-            "patch_id": "p_br_2",
-        }
-    )
-    assert r2["result"]["seen"] == "35 Ohm"
-
-    created_cells["coupler_br"]._in_window = True
-    monkeypatch.setattr(
-        rt,
-        "_resolve_live_design",
-        lambda *a, **kw: (_ for _ in ()).throw(
-            AssertionError("must not activate branch window during delete_branch")
-        ),
-    )
-    rb = rt._eda_live_rollback({"patch_id": "p_br_2"})
-    assert rb["rolled_back"] is True
-    assert rb["rollback_mode"] == "delete_branch"
-    assert window_closed["count"] == 1
-    assert deleted_cells == ["coupler_br"]
+    with pytest.raises(ExecutionError) as exc:
+        rt._eda_live_run(
+            {"branch_name": "coupler_br", "code": "raise AssertionError('must not run')"}
+        )
+    assert exc.value.code == "branch_conflict"
+    assert created_cells["coupler_br"]._saved == 1
+    with pytest.raises(ExecutionError) as exc:
+        rt._eda_live_run(
+            {
+                "branch_name": "failed_branch",
+                "code": "result = True",
+                "validate_code": "return False",
+                "save_policy": "auto_save",
+            }
+        )
+    assert exc.value.evidence["partial_mutation_possible"] is True
+    assert created_cells["failed_branch"]._saved == 0
+    assert created_cells["failed_branch"]._closed == 0
+    assert deleted_cells == []
 
 
 def test_select_live_slot_prefers_session_pid_port_then_workspace() -> None:
@@ -775,3 +770,114 @@ def test_ads_background_in_place_skips_copy_and_double_launch(tmp_path: Path, mo
     assert len(worker_calls) == 1
     assert worker_calls[0]["workspace"] == str(ws.resolve())
     assert not any(p.name.startswith("live_wrk_patch_") for p in tmp_path.iterdir())
+
+
+@pytest.fixture
+def save_runtime(tmp_path):
+    design = _FakeDesign()
+    design.library = SimpleNamespace(path=tmp_path)
+    target = tmp_path / design.cell_name / design.view_name / "layout.oa"
+    target.parent.mkdir(parents=True)
+    target.write_text("before")
+    state = {"dirty": False, "saves": 0, "runs": 0}
+
+    def save():
+        state["saves"] += 1
+        target.write_text("after")
+        os.utime(target, ns=(1_000_000_000, 1_000_000_000))
+        state["dirty"] = False
+
+    design.save_design = save
+    design.state = state
+    rt = _Runtime("de", "save_slot")
+    rt.namespace["de"] = SimpleNamespace(
+        workspace_is_open=lambda: True,
+        active_workspace=lambda: SimpleNamespace(path=str(tmp_path)),
+        db=SimpleNamespace(Transaction=_FakeTransaction),
+    )
+    rt.namespace["de_app"] = SimpleNamespace(
+        current_window=lambda: object(),
+        get_design_in_uu_from_window=lambda win: design,
+    )
+    rt.namespace["ael"] = SimpleNamespace(
+        call=SimpleNamespace(
+            de_get_design_context_from_name=lambda cv: cv,
+            db_design_is_modified=lambda dc: state["dirty"],
+        )
+    )
+    return rt, design, state
+
+
+_MUTATE = """
+d = context['design']
+d.state['runs'] += 1
+d.state['dirty'] = True
+d.instances['R1'].parameters['R'].value = '99 Ohm'
+result = True
+"""
+
+
+@pytest.mark.parametrize("policy", ["user_approval", "agent_decided", "auto_save"])
+def test_live_save_policy_and_independent_observations(save_runtime, policy):
+    rt, design, state = save_runtime
+    result = rt._eda_live_run(
+        {
+            "code": _MUTATE,
+            "save_policy": policy,
+            "validate_code": "assert context['design'].state['saves'] == 0\nreturn {'ok': True}",
+        }
+    )
+    saved = policy == "auto_save"
+    assert state["runs"] == 1
+    assert state["saves"] == int(saved)
+    assert result["save_policy"] == policy
+    assert result["save_result"] == ("saved" if saved else "not_saved")
+    assert result["source_disk_state"] == ("changed" if saved else "unchanged")
+    assert result["target_dirty"] is (not saved)
+    assert result["pre_modified"] is False
+    assert len(design._undo_stack) == 1
+
+
+def test_save_failure_does_not_repeat_code(save_runtime):
+    rt, design, state = save_runtime
+
+    def fail():
+        state["saves"] += 1
+        raise OSError("disk full")
+
+    design.save_design = fail
+    result = rt._eda_live_run({"code": _MUTATE, "save_policy": "auto_save"})
+    assert result["save_result"] == "failed"
+    assert result["save_warning"] == "disk full"
+    assert result["source_disk_state"] == "unchanged"
+    assert result["target_dirty"] is True
+    assert state["runs"] == state["saves"] == 1
+
+
+@pytest.mark.parametrize(
+    "validation", ["return {'ok': False}", "raise ValueError('bad validation')"]
+)
+def test_validation_failure_preserves_clean_design_mutation(save_runtime, validation):
+    rt, design, state = save_runtime
+    with pytest.raises(ExecutionError) as exc:
+        rt._eda_live_run({"code": _MUTATE, "save_policy": "auto_save", "validate_code": validation})
+    assert exc.value.evidence["partial_mutation_possible"] is True
+    assert exc.value.evidence["save_result"] == "not_saved"
+    assert exc.value.evidence["target_dirty"] is True
+    assert exc.value.evidence["source_disk_state"] == "unchanged"
+    assert design.instances["R1"].parameters["R"].value == "99 Ohm"
+    assert state["saves"] == 0
+
+
+def test_unknown_observations_and_dds_auto_save(save_runtime):
+    rt, design, state = save_runtime
+    del rt.namespace["ael"]
+    del design.library
+    result = rt._eda_live_run({"code": "result = True"})
+    assert result["source_disk_state"] == "unknown"
+    assert result["target_dirty"] is None
+    rt.profile = "dds"
+    result = rt._eda_live_run({"code": "result = True", "save_policy": "auto_save"})
+    assert result["save_result"] == "not_saved"
+    assert "DDS" in result["save_warning"]
+    assert state["saves"] == 0

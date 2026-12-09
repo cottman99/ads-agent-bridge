@@ -118,7 +118,7 @@ eda-runtime connect --ssh user@ads-host
 eda-runtime serve --mirror-remote-clipboard
 ```
 
-No `pipx` or suitable Python yet? Use the versioned `v0.6.0a1` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a1/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a1/install.ps1).
+No `pipx` or suitable Python yet? Use the versioned `v0.6.0a1` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a2/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a2/install.ps1).
 
 ### Connect Any MCP Client
 

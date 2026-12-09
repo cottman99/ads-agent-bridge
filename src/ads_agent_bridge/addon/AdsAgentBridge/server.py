@@ -6,7 +6,6 @@ import ast
 import base64
 import contextlib
 import copy
-import gc
 import hashlib
 import json
 import os
@@ -237,7 +236,6 @@ class _Runtime:
         self.profile = profile
         self.slot = slot
         self.contexts = ContextRegistry(profile, slot=slot)
-        self._patch_journal: dict[str, dict[str, Any]] = {}
         self._shutdown_state: dict[str, Any] = {"state": "idle"}
         self._dialog_action_state: dict[str, Any] = {"state": "idle"}
         self.namespace: dict[str, Any] = {"__builtins__": __builtins__, "Path": Path}
@@ -599,6 +597,9 @@ class _Runtime:
         if mode not in {"inspect", "live_patch"}:
             raise ValueError(f"Unsupported ADS live execution mode: {mode!r}")
         is_inspect = mode == "inspect"
+        save_policy = args.get("save_policy", "user_approval")
+        if save_policy not in {"user_approval", "agent_decided", "auto_save"}:
+            raise ValueError(f"Unsupported save_policy: {save_policy!r}")
         raw_code = _required_text(args, "code")
         code = _normalize_program_source(raw_code, entrypoint="run")
         patch_id = str(args.get("patch_id") or f"patch_{secrets.token_hex(4)}")[:80]
@@ -629,7 +630,6 @@ class _Runtime:
         elif not is_inspect and design is not None and cellview:
             designs_map[cellview] = design
 
-        source_cellview = cellview
         branched_cell = None
         de = self.namespace.get("de")
         db_uu_mod = None
@@ -645,33 +645,32 @@ class _Runtime:
                 if not is_inspect:
                     tx_type = getattr(getattr(de, "db", None), "Transaction", None)
 
+        if not is_inspect and branch_name and (design is None or db_uu_mod is None):
+            raise ExecutionError(
+                "unsupported_operation", "Branch creation requires a DE design and db_uu"
+            )
+
         if not is_inspect and branch_name and design is not None and db_uu_mod is not None:
             lib_name = str(getattr(design, "lib_name", "") or "").strip()
             view_name = str(getattr(design, "view_name", "layout") or "layout").strip()
             target_cv = f"{lib_name}:{branch_name}:{view_name}" if lib_name else branch_name
             lib_obj = getattr(design, "library", None)
-            branch_exists = False
-            if lib_obj is not None:
-                if callable(getattr(lib_obj, "cell_exists", None)):
-                    with contextlib.suppress(Exception):
-                        branch_exists = bool(lib_obj.cell_exists(branch_name))
-                elif getattr(lib_obj, "cells", None) is not None:
-                    with contextlib.suppress(Exception):
-                        branch_exists = any(
-                            getattr(c, "name", None) == branch_name for c in lib_obj.cells
-                        )
-            branch_design = None
+            if lib_obj is None:
+                raise ExecutionError("unsupported_operation", "Cannot check branch cell existence")
+            if callable(getattr(lib_obj, "cell_exists", None)):
+                branch_exists = bool(lib_obj.cell_exists(branch_name))
+            elif getattr(lib_obj, "cells", None) is not None:
+                branch_exists = any(
+                    (c if isinstance(c, str) else getattr(c, "name", None)) == branch_name
+                    for c in lib_obj.cells
+                )
+            else:
+                raise ExecutionError("unsupported_operation", "Cannot check branch cell existence")
             if branch_exists:
-                with contextlib.suppress(Exception):
-                    branch_design, _ = self._resolve_live_design(target_cv, activate=False)
-                if branch_design is None and callable(getattr(db_uu_mod, "open_design", None)):
-                    with contextlib.suppress(Exception):
-                        append_mode = getattr(
-                            getattr(db_uu_mod, "DesignMode", None),
-                            "APPEND",
-                            getattr(getattr(db_uu_mod, "DesignMode", None), "WRITE", None),
-                        )
-                        branch_design = db_uu_mod.open_design(target_cv, append_mode)
+                raise ExecutionError(
+                    "branch_conflict", f"Branch cell already exists: {branch_name}"
+                )
+            branch_design = None
             if branch_design is None:
                 creator = (
                     getattr(db_uu_mod, "create_schematic", None)
@@ -689,13 +688,55 @@ class _Runtime:
             designs_map[target_cv] = branch_design
             branched_cell = branch_name
 
-        pre_modified = False
-        if not is_inspect and not branched_cell and design is not None and cellview:
-            ael_mod = self.namespace.get("ael")
-            if ael_mod is not None:
+        def observe_dirty():
+            if self.profile == "de" and design is not None and cellview:
                 with contextlib.suppress(Exception):
+                    ael_mod = self.namespace["ael"]
                     dc = ael_mod.call.de_get_design_context_from_name(cellview)
-                    pre_modified = bool(ael_mod.call.db_design_is_modified(dc))
+                    value = ael_mod.call.db_design_is_modified(dc)
+                    return None if value is None else bool(value)
+            return None
+
+        # Resolve the actual library location, never guess it from the workspace name.
+        target_file = None
+        with contextlib.suppress(Exception):
+            if self.profile == "de" and design is not None:
+                target_file = (
+                    Path(design.library.path)
+                    / design.cell_name
+                    / design.view_name
+                    / f"{design.view_name}.oa"
+                )
+
+        def observe_mtime():
+            if target_file is None:
+                return None
+            try:
+                return ("present", target_file.stat().st_mtime_ns)
+            except FileNotFoundError:
+                return ("missing", None)
+            except OSError:
+                return None
+
+        pre_modified = observe_dirty()
+        pre_mtime = observe_mtime()
+        save_result = "not_saved"
+        save_warning = None
+
+        def observations():
+            after = observe_mtime()
+            return {
+                "save_policy": save_policy,
+                "source_disk_state": (
+                    "unknown"
+                    if pre_mtime is None or after is None
+                    else "unchanged"
+                    if pre_mtime == after
+                    else "changed"
+                ),
+                "target_dirty": observe_dirty(),
+                "save_result": save_result,
+            }
 
         pre_fp = (
             compute_cellview_fingerprint(design)
@@ -729,11 +770,6 @@ class _Runtime:
             with tx_type(design, f"EDA Patch {patch_id}") as tx:
                 program_result = execute_python(program, api, context, max_output_bytes=max_out)
                 tx.commit()
-            if branched_cell is not None and callable(getattr(design, "save_design", None)):
-                # Persist only the newly branched cellview (never the original user cell)
-                # so subsequent read-only inspect sees real branch data and window close won't prompt.
-                with contextlib.suppress(Exception):
-                    design.save_design()
         else:
             program_result = execute_python(program, api, context, max_output_bytes=max_out)
 
@@ -746,59 +782,35 @@ class _Runtime:
             }
 
         post_fp = compute_cellview_fingerprint(design) if design is not None else None
-        can_revert = bool(design is not None and callable(getattr(design, "revert_design", None)))
-        if design is None:
-            rollback_mode = "none"
-            rollback_scope = "none"
-            rollback_warning = None
-        elif branched_cell is not None:
-            rollback_mode = "delete_branch"
-            rollback_scope = "atomic_branch"
-            rollback_warning = None
-        elif pre_modified:
-            rollback_mode = "manual_undo"
-            rollback_scope = "manual_undo"
-            rollback_warning = (
-                "Design already had unsaved edits before this patch; press Ctrl+Z once in ADS "
-                "to undo this transaction without discarding prior unsaved edits."
-            )
-        elif can_revert:
-            rollback_mode = "revert_unsaved"
-            rollback_scope = "patch_only"
-            rollback_warning = None
-        else:
-            rollback_mode = "manual_undo"
-            rollback_scope = "manual_undo"
-            rollback_warning = (
-                "Programmatic revert_design is unavailable; press Ctrl+Z once in ADS to undo."
-            )
-
-        def _cleanup_on_failure() -> tuple[bool, str | None]:
-            nonlocal design
-            if rollback_mode == "revert_unsaved":
-                with contextlib.suppress(Exception):
-                    design.revert_design()
-                    return True, None
-            elif rollback_mode == "manual_undo":
-                return False, "design_had_prior_unsaved_edits"
-            elif rollback_mode == "delete_branch" and branched_cell is not None:
-                lib_to_del = str(getattr(design, "lib_name", "") or "")
-                designs_map.clear()
-                context.clear()
-                design = None
-                if self._delete_ads_branch_cell(lib_to_del, branched_cell):
-                    return True, None
-            return False, None
+        rollback_mode = "manual_undo" if design is not None and tx_type is not None else "none"
+        rollback_scope = rollback_mode
+        rollback_warning = (
+            "Press Ctrl+Z once in ADS to undo this transaction."
+            if rollback_mode == "manual_undo"
+            else None
+        )
 
         validation_result = None
         if isinstance(validate_code, str) and validate_code.strip():
-            val_program = {
-                "language": "python",
-                "source": _normalize_program_source(validate_code, entrypoint="validate"),
-            }
-            validation_result = execute_python(
-                val_program, api, context, entrypoint="validate", max_output_bytes=max_out
-            )
+            try:
+                val_program = {
+                    "language": "python",
+                    "source": _normalize_program_source(validate_code, entrypoint="validate"),
+                }
+                validation_result = execute_python(
+                    val_program, api, context, entrypoint="validate", max_output_bytes=max_out
+                )
+            except Exception as exc:
+                raise ExecutionError(
+                    "validation_failed",
+                    str(exc),
+                    phase="validation",
+                    evidence={
+                        "partial_mutation_possible": True,
+                        "program_result": program_result,
+                        **observations(),
+                    },
+                ) from exc
             val_failed = validation_result is False or (
                 isinstance(validation_result, dict)
                 and (
@@ -808,14 +820,12 @@ class _Runtime:
                 )
             )
             if val_failed:
-                auto_reverted, skip_reason = _cleanup_on_failure()
                 evidence: dict[str, Any] = {
                     "program_result": program_result,
                     "validation_result": validation_result,
-                    "auto_reverted": auto_reverted,
+                    "partial_mutation_possible": True,
+                    **observations(),
                 }
-                if skip_reason:
-                    evidence["cleanup_skipped_reason"] = skip_reason
                 raise ExecutionError(
                     "validation_failed",
                     "ADS live patch validation did not pass",
@@ -823,23 +833,19 @@ class _Runtime:
                     evidence=evidence,
                 )
 
-        if design is not None and rollback_mode != "none":
-            self._patch_journal[patch_id] = {
-                "workspace": workspace,
-                "cellview": cellview,
-                "source_cellview": source_cellview,
-                "branch_cell": branched_cell,
-                "lib_name": getattr(design, "lib_name", None),
-                "pre_fingerprint": pre_fp,
-                "post_fingerprint": post_fp,
-                "pre_modified": pre_modified,
-                "rollback_mode": rollback_mode,
-                "rollback_scope": rollback_scope,
-                "rollback_warning": rollback_warning,
-            }
+        if save_policy == "auto_save" and self.profile != "de":
+            save_warning = "DDS does not support single-cellview auto_save."
+        elif branched_cell is not None or save_policy == "auto_save":
+            try:
+                design.save_design()
+                save_result = "saved"
+            except Exception as exc:
+                save_result = "failed"
+                save_warning = str(exc)
+        final_observations = observations()
 
-        if branched_cell is not None and design is not None:
-            # Release non-windowed Python design handle so delete_branch rollback isn't blocked.
+        if branched_cell is not None and design is not None and save_result == "saved":
+            # Release only successfully saved non-windowed branch handles.
             if not self._find_open_windows_for_cell(
                 str(getattr(design, "lib_name", "") or ""), branched_cell
             ):
@@ -851,6 +857,7 @@ class _Runtime:
 
         elapsed_ms = round((time.monotonic() - started) * 1000, 3)
         payload: dict[str, Any] = {
+            **final_observations,
             "patch_id": patch_id,
             "rollback_mode": rollback_mode,
             "rollback_scope": rollback_scope,
@@ -864,6 +871,8 @@ class _Runtime:
             "validation_result": validation_result,
             "elapsed_ms": elapsed_ms,
         }
+        if save_warning:
+            payload["save_warning"] = save_warning
         if rollback_warning:
             payload["rollback_warning"] = rollback_warning
         if branched_cell:
@@ -894,183 +903,12 @@ class _Runtime:
                         matches.append((win, cand))
         return matches
 
-    def _verify_open_branch_fingerprint(
-        self, lib_name: str, branch_cell: str, expected_fp: str | None
-    ) -> None:
-        if not expected_fp:
-            return
-        for _win, cand in self._find_open_windows_for_cell(lib_name, branch_cell):
-            if compute_cellview_fingerprint(cand) != expected_fp:
-                raise RuntimeError(
-                    "ADS live rollback refused because the branch design changed after the patch"
-                )
-
-    def _close_open_windows_for_cell(self, lib_name: str, branch_cell: str) -> None:
-        ael_mod = self.namespace.get("ael")
-        for win, cand in self._find_open_windows_for_cell(lib_name, branch_cell):
-            with contextlib.suppress(Exception):
-                if callable(getattr(cand, "revert_design", None)):
-                    cand.revert_design()
-            qw = getattr(win, "qwidget", None)
-            if qw is not None and callable(getattr(qw, "close", None)):
-                with contextlib.suppress(Exception):
-                    qw.close()
-            elif ael_mod is not None:
-                with contextlib.suppress(Exception):
-                    ael_mod.call.de_close_window(win)
-
-    def _delete_ads_branch_cell(self, lib_name: str, branch_cell: str) -> bool:
-        if not branch_cell:
-            return False
-        de = self.namespace.get("de")
-        de_app = self.namespace.get("de_app")
-        ael_mod = self.namespace.get("ael")
-
-        self._close_open_windows_for_cell(lib_name, branch_cell)
-        app = None
-        with contextlib.suppress(Exception):
-            app = QtWidgets.QApplication.instance()
-        if app is not None:
-            with contextlib.suppress(Exception):
-                app.processEvents()
-            time.sleep(0.05)
-            with contextlib.suppress(Exception):
-                app.processEvents()
-        gc.collect()
-
-        lib_obj = None
-        if de is not None and callable(getattr(de, "active_workspace", None)):
-            with contextlib.suppress(Exception):
-                ws = de.active_workspace()
-                if ws is not None and lib_name and callable(getattr(ws, "open_library", None)):
-                    lib_obj = ws.open_library(lib_name)
-
-        # Release any OA in-memory design handles retained by ADS after window close.
-        db_uu_mod = None
-        with contextlib.suppress(Exception):
-            from keysight.ads.de import db_uu as _db_uu
-
-            db_uu_mod = _db_uu
-        if (
-            lib_obj is not None
-            and db_uu_mod is not None
-            and callable(getattr(db_uu_mod, "open_design", None))
-        ):
-            view_names: list[str] = []
-            with contextlib.suppress(Exception):
-                cells_attr = getattr(lib_obj, "cells", None)
-                cell_obj = cells_attr[branch_cell] if cells_attr is not None else None
-                if cell_obj is not None:
-                    view_names = [
-                        str(getattr(v, "name", "") or "")
-                        for v in getattr(cell_obj, "views", ())
-                        if getattr(v, "is_design_view", True)
-                    ]
-            if not view_names:
-                view_names = ["layout", "schematic", "symbol"]
-            ro_mode = getattr(getattr(db_uu_mod, "DesignMode", None), "READ_ONLY", None)
-            for vname in [v for v in view_names if v]:
-                d_handle = None
-                with contextlib.suppress(Exception):
-                    target_cv = (
-                        f"{lib_name}:{branch_cell}:{vname}"
-                        if lib_name
-                        else f"{branch_cell}:{vname}"
-                    )
-                    d_handle = (
-                        db_uu_mod.open_design(target_cv, ro_mode)
-                        if ro_mode is not None
-                        else db_uu_mod.open_design(target_cv)
-                    )
-                    if callable(getattr(d_handle, "close_design", None)):
-                        d_handle.close_design()
-                d_handle = None
-            gc.collect()
-
-        if lib_obj is not None and callable(getattr(lib_obj, "delete_cell", None)):
-            lib_obj.delete_cell(str(branch_cell))
-            return True
-        if ael_mod is not None and lib_name:
-            ael_mod.call.de_delete_cell(lib_name, str(branch_cell))
-            return True
-        if de_app is not None:
-            raise RuntimeError(
-                f"ADS library handle unavailable to delete branch cell {branch_cell!r}"
-            )
-        return False
-
     def _eda_live_rollback(self, args: dict[str, Any]) -> dict[str, Any]:
-        if self.profile != "de":
-            raise RuntimeError("eda.rollback requires the ADS DE profile")
-        patch_id = _required_text(args, "patch_id")
-        record = self._patch_journal.get(patch_id)
-        if record is None:
-            raise RuntimeError(f"ADS live patch {patch_id!r} is not available for rollback")
-        expected_cv = record.get("cellview")
-        mode = record["rollback_mode"]
-        started = time.monotonic()
-        after_fp = None
-        restored = False
-
-        if mode == "manual_undo":
-            detail = (
-                record.get("rollback_warning")
-                or "Press Ctrl+Z once in ADS to undo this transaction safely."
-            )
-            return {
-                "patch_id": patch_id,
-                "rolled_back": False,
-                "rollback_mode": "manual_undo",
-                "detail": detail,
-                "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
-                "fingerprint_restored": False,
-                "pre_fingerprint": record.get("pre_fingerprint"),
-                "after_fingerprint": None,
-            }
-
-        if mode == "delete_branch":
-            branch_cell = str(record.get("branch_cell") or "").strip()
-            lib_name = str(record.get("lib_name") or "").strip()
-            if not lib_name and expected_cv and ":" in str(expected_cv):
-                lib_name = str(expected_cv).split(":", 1)[0].strip()
-            self._verify_open_branch_fingerprint(
-                lib_name, branch_cell, record.get("post_fingerprint")
-            )
-            gc.collect()
-            restored = self._delete_ads_branch_cell(lib_name, branch_cell)
-            detail = f"Deleted branch cell {branch_cell}."
-        elif mode == "revert_unsaved":
-            if expected_cv:
-                design, _ = self._resolve_live_design(expected_cv, activate=True)
-            else:
-                design, _, _ = self._active_design_info()
-                if design is None:
-                    raise RuntimeError("No active ADS design available for rollback")
-
-            current_fp = compute_cellview_fingerprint(design)
-            if record.get("post_fingerprint") and current_fp != record["post_fingerprint"]:
-                raise RuntimeError(
-                    "ADS live rollback refused because the design changed after the patch"
-                )
-            design.revert_design()
-            after_fp = compute_cellview_fingerprint(design)
-            restored = bool(record.get("pre_fingerprint") and after_fp == record["pre_fingerprint"])
-            detail = "Reverted unsaved design changes to pre-patch state."
-        else:
-            raise RuntimeError(f"Unsupported rollback mode: {mode}")
-
-        elapsed_ms = round((time.monotonic() - started) * 1000, 3)
-        del self._patch_journal[patch_id]
-        return {
-            "patch_id": patch_id,
-            "rolled_back": True,
-            "rollback_mode": mode,
-            "detail": detail,
-            "elapsed_ms": elapsed_ms,
-            "fingerprint_restored": restored,
-            "pre_fingerprint": record.get("pre_fingerprint"),
-            "after_fingerprint": after_fp,
-        }
+        raise ExecutionError(
+            "unsupported_operation",
+            "In-place programmatic rollback has been retired; use native Ctrl+Z in ADS "
+            "or explicit branch_name / copy_solve isolation.",
+        )
 
     def _capabilities(self, status: dict[str, Any] | None = None) -> dict[str, Any]:
         runtime_status = status if status is not None else {"ui": self._modal_state()}
