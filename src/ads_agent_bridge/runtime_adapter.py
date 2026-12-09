@@ -30,7 +30,7 @@ from eda_bridge_runtime.transport import serve_json_lines
 
 from . import __version__
 from .addon.AdsAgentBridge.context import get_context_refs, list_context_refs
-from .bridge_client import list_sessions, runtime_dir
+from .bridge_client import list_sessions, normalize_slot, runtime_dir
 from .bridge_client import request as bridge_request
 from .config import configured_instances, select_instance
 from .discovery import discover
@@ -150,6 +150,15 @@ def _workspace_from_request(payload: dict[str, Any], target: dict[str, Any]) -> 
     return None
 
 
+def _optional_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _cellview_from_request(payload: dict[str, Any], target: dict[str, Any]) -> str | None:
     for raw in (
         payload.get("cellview"),
@@ -227,12 +236,13 @@ class AdsAdapter(Adapter):
         for sess in list_sessions(profile):
             s_slot = str(sess.get("slot") or "").strip()
             s_profile = str(sess.get("profile") or profile or "de").strip()
+            s_pid = _optional_int(sess.get("pid"))
             if not s_slot:
                 continue
             entry: dict[str, Any] = {
                 "slot": s_slot,
                 "profile": s_profile,
-                "pid": sess.get("pid"),
+                "pid": s_pid,
                 "port": sess.get("port"),
                 "display": sess.get("display"),
                 "started_at": sess.get("started_at"),
@@ -243,7 +253,7 @@ class AdsAdapter(Adapter):
                 "open_cellviews": [],
             }
             try:
-                resp = bridge_request("session_info", {}, s_slot, s_profile, timeout=2.0)
+                resp = bridge_request("session_info", {}, s_slot, s_profile, timeout=2.0, pid=s_pid)
                 if resp.get("ok") and isinstance(resp.get("result"), dict):
                     info = resp["result"]
                     entry.update(
@@ -262,33 +272,31 @@ class AdsAdapter(Adapter):
             discovered.append(entry)
         return discovered
 
-    def _select_live_slot(
-        self,
+    @staticmethod
+    def _pick_live_session_entry(
+        sessions: list[dict[str, Any]],
         target: dict[str, Any],
         payload: dict[str, Any],
-        profile: str,
-        *,
-        probed: list[dict[str, Any]] | None = None,
-    ) -> str | None:
-        explicit = target.get("slot") or payload.get("slot")
-        if explicit:
-            return str(explicit)
-        sessions = probed if probed is not None else self._probe_live_sessions(profile)
+    ) -> dict[str, Any] | None:
         reachable = [s for s in sessions if s.get("reachable")]
         if not reachable:
-            return str(sessions[0]["slot"]) if len(sessions) == 1 else None
+            return sessions[0] if len(sessions) == 1 else None
 
         session_hint = target.get("session") if isinstance(target.get("session"), dict) else {}
-        hint_pid = session_hint.get("pid")
+        hint_pid = _optional_int(session_hint.get("pid"))
+        if hint_pid is None:
+            hint_pid = _optional_int(target.get("pid"))
+        if hint_pid is None:
+            hint_pid = _optional_int(payload.get("pid"))
         hint_port = session_hint.get("port")
         if hint_pid is not None:
-            exact_pid = [s for s in reachable if s.get("pid") == hint_pid]
+            exact_pid = [s for s in reachable if _optional_int(s.get("pid")) == hint_pid]
             if exact_pid:
-                return str(exact_pid[0]["slot"])
+                return exact_pid[0]
         if hint_port is not None:
             exact_port = [s for s in reachable if s.get("port") == hint_port]
             if exact_port:
-                return str(exact_port[0]["slot"])
+                return exact_port[0]
 
         workspace = _workspace_from_request(payload, target)
         if workspace:
@@ -313,11 +321,78 @@ class AdsAdapter(Adapter):
                 reachable = exact_cv
 
         if len(reachable) == 1:
-            return str(reachable[0]["slot"])
+            return reachable[0]
         with_ws = [s for s in reachable if s.get("workspace")]
         pool = with_ws or reachable
         pool.sort(key=lambda s: str(s.get("started_at") or ""), reverse=True)
-        return str(pool[0]["slot"])
+        return pool[0]
+
+    def _select_live_session(
+        self,
+        target: dict[str, Any],
+        payload: dict[str, Any],
+        profile: str,
+        *,
+        probed: list[dict[str, Any]] | None = None,
+    ) -> tuple[str | None, int | None]:
+        session_hint = target.get("session") if isinstance(target.get("session"), dict) else {}
+        hint_pid = _optional_int(session_hint.get("pid"))
+        if hint_pid is None:
+            hint_pid = _optional_int(target.get("pid"))
+        if hint_pid is None:
+            hint_pid = _optional_int(payload.get("pid"))
+
+        explicit = target.get("slot") or payload.get("slot")
+        if explicit:
+            explicit_slot = str(explicit)
+            if hint_pid is not None:
+                return explicit_slot, hint_pid
+            norm_explicit = normalize_slot(explicit_slot)
+            if probed is not None:
+                slot_sessions = [
+                    s for s in probed if normalize_slot(str(s.get("slot") or "")) == norm_explicit
+                ]
+            else:
+                same_slot = [
+                    s
+                    for s in list_sessions(profile)
+                    if normalize_slot(str(s.get("slot") or "")) == norm_explicit
+                ]
+                if len(same_slot) == 1:
+                    return explicit_slot, _optional_int(same_slot[0].get("pid"))
+                slot_sessions = (
+                    [
+                        s
+                        for s in self._probe_live_sessions(profile)
+                        if normalize_slot(str(s.get("slot") or "")) == norm_explicit
+                    ]
+                    if len(same_slot) > 1
+                    else []
+                )
+            if len(slot_sessions) == 1:
+                return explicit_slot, _optional_int(slot_sessions[0].get("pid"))
+            if len(slot_sessions) > 1:
+                chosen = self._pick_live_session_entry(slot_sessions, target, payload)
+                if chosen is not None:
+                    return explicit_slot, _optional_int(chosen.get("pid"))
+            return explicit_slot, None
+
+        sessions = probed if probed is not None else self._probe_live_sessions(profile)
+        chosen = self._pick_live_session_entry(sessions, target, payload)
+        if chosen is None:
+            return None, None
+        return str(chosen["slot"]), _optional_int(chosen.get("pid"))
+
+    def _select_live_slot(
+        self,
+        target: dict[str, Any],
+        payload: dict[str, Any],
+        profile: str,
+        *,
+        probed: list[dict[str, Any]] | None = None,
+    ) -> str | None:
+        slot, _pid = self._select_live_session(target, payload, profile, probed=probed)
+        return slot
 
     @staticmethod
     def _scan_ads_workspace_manifest(
@@ -671,7 +746,7 @@ class AdsAdapter(Adapter):
         if not code.strip():
             raise ValueError("eda.inspect requires payload.code")
         profile = _profile_from_target(request.target, payload)
-        selected_slot = self._select_live_slot(request.target, payload, profile)
+        selected_slot, selected_pid = self._select_live_session(request.target, payload, profile)
         if not selected_slot:
             raise ExecutionError(
                 "session_unavailable",
@@ -685,7 +760,14 @@ class AdsAdapter(Adapter):
             "cellviews": payload.get("cellviews"),
             "timeout_seconds": timeout,
         }
-        resp = bridge_request("eda.inspect", args, selected_slot, profile, timeout=timeout + 5.0)
+        resp = bridge_request(
+            "eda.inspect",
+            args,
+            selected_slot,
+            profile,
+            timeout=timeout + 5.0,
+            pid=selected_pid,
+        )
         if not resp.get("ok"):
             failure = resp.get("failure") or {}
             raise ExecutionError(
@@ -715,7 +797,7 @@ class AdsAdapter(Adapter):
         if not code.strip():
             raise ValueError("eda.live_patch requires payload.code")
         profile = _profile_from_target(request.target, payload)
-        selected_slot = self._select_live_slot(request.target, payload, profile)
+        selected_slot, selected_pid = self._select_live_session(request.target, payload, profile)
         if not selected_slot:
             raise ExecutionError(
                 "session_unavailable",
@@ -734,7 +816,14 @@ class AdsAdapter(Adapter):
             "timeout_seconds": timeout,
             "admission": context.admission,
         }
-        resp = bridge_request("eda.live_patch", args, selected_slot, profile, timeout=timeout + 5.0)
+        resp = bridge_request(
+            "eda.live_patch",
+            args,
+            selected_slot,
+            profile,
+            timeout=timeout + 5.0,
+            pid=selected_pid,
+        )
         if not resp.get("ok"):
             failure = resp.get("failure") or {}
             raise ExecutionError(
@@ -950,7 +1039,7 @@ class AdsAdapter(Adapter):
         patch_id = str(payload.get("patch_id") or "").strip()
         if not patch_id:
             raise ValueError("eda.rollback requires payload.patch_id")
-        selected_slot = self._select_live_slot(request.target, payload, "de")
+        selected_slot, selected_pid = self._select_live_session(request.target, payload, "de")
         if not selected_slot:
             raise ExecutionError(
                 "session_unavailable",
@@ -965,6 +1054,7 @@ class AdsAdapter(Adapter):
             selected_slot,
             "de",
             timeout=30.0,
+            pid=selected_pid,
         )
         if not resp.get("ok"):
             failure = resp.get("failure") or {}

@@ -57,8 +57,12 @@ def select_session(slot: str | None, profile: str, *, pid: int | None = None) ->
     if len(candidates) == 1:
         return candidates[0]
     if not candidates:
-        raise ValueError(f"No bridge session found for slot={slot or '*'} profile={profile}")
-    raise ValueError(f"Multiple bridge sessions found for profile={profile}; pass --slot")
+        pid_note = f" pid={pid}" if pid is not None else ""
+        raise ValueError(
+            f"No bridge session found for slot={slot or '*'} profile={profile}{pid_note}"
+        )
+    hint = "pass pid" if slot else "pass --slot"
+    raise ValueError(f"Multiple bridge sessions found for profile={profile}; {hint}")
 
 
 def _request_session(
@@ -96,6 +100,7 @@ def request(
     slot: str | None,
     profile: str,
     timeout: float = 15,
+    pid: int | None = None,
 ) -> dict[str, Any]:
     from eda_bridge_runtime.execution_scope import current_execution
 
@@ -107,7 +112,7 @@ def request(
             and active["admission"].get("leases")
         ):
             args = {**args, **active}
-    return _request_session(select_session(slot, profile), command, args, timeout)
+    return _request_session(select_session(slot, profile, pid=pid), command, args, timeout)
 
 
 def probe_sessions(profile: str | None = None, timeout: float = 1.0) -> list[dict[str, Any]]:

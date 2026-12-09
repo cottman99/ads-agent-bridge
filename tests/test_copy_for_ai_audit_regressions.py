@@ -233,7 +233,12 @@ def _install_fake_keysight(monkeypatch, *, de=None, de_app=None, dds=None, dds_a
 
 
 def _load_ui_and_context(
-    monkeypatch, *, top_level_windows=None, clipboard=None, include_qtcore=True
+    monkeypatch,
+    *,
+    top_level_windows=None,
+    clipboard=None,
+    include_qtcore=True,
+    active_window_fn=None,
 ):
     class _FakeMimeData:
         def __init__(self) -> None:
@@ -266,6 +271,7 @@ def _load_ui_and_context(
     app_inst = SimpleNamespace(
         clipboard=lambda: clip,
         topLevelWidgets=lambda: list(windows_ref),
+        activeWindow=(active_window_fn if active_window_fn is not None else (lambda: None)),
     )
     qtwidgets = SimpleNamespace(
         QApplication=SimpleNamespace(instance=lambda: app_inst),
@@ -1239,3 +1245,232 @@ def test_p1_10_hardening_shortcut_main_window_fallback_socket_timeout_and_hygien
         text = (ADDON_DIR / entry).read_text(encoding="utf-8")
         assert "sys.path.append(str(_MODULE_DIR))" in text
         assert "sys.path.insert(0" not in text
+
+
+# ---------------------------------------------------------------------------
+# Codex joint review regressions:
+#   1. Pre-existing duplicate-title DDS windows must never cross-wire menus
+#   2. Server _select_dds_window() must check exact widget identity in Pass 1
+#      across ALL windows before falling back to title matching in Pass 2
+# ---------------------------------------------------------------------------
+
+
+def test_codex_review_1_preexisting_duplicate_title_dds_uses_direct_qwidget_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mw1 = _QMainWindow("report.dds")
+    mw2 = _QMainWindow("report.dds")
+    # Reversed topLevelWidgets order relative to dds_file.windows!
+    top_level = [mw2, mw1]
+    ctx_mod, ui_mod, _clip = _load_ui_and_context(monkeypatch, top_level_windows=top_level)
+
+    win1 = SimpleNamespace(
+        title="report.dds",
+        qwidget=mw1,
+        current_page=SimpleNamespace(name="Page1", selected_objects=[]),
+    )
+    win2 = SimpleNamespace(
+        title="report.dds",
+        qwidget=mw2,
+        current_page=SimpleNamespace(name="Page2", selected_objects=[]),
+    )
+    dds_file = SimpleNamespace(
+        name=str(tmp_path / "report.dds"),
+        data_path="",
+        windows=[win1, win2],
+        selected_objects=[],
+    )
+
+    dds = types.ModuleType("keysight.ads.dds")
+    dds.get_dds_files = lambda: [dds_file]
+    dds_app = types.ModuleType("keysight.ads.dds.app")
+    dds_app.register_window_callback = lambda cb: cb
+    dds_app.register_popup_callback = lambda cb: cb
+    dds_app.unregister_window_callback = lambda _t: None
+    dds_app.unregister_popup_callback = lambda _t: None
+    dds_app.WindowChange = SimpleNamespace(OPENED="opened", CLOSED="closed")
+    # Broken SDK helper always returns mw2 for both windows
+    dds_app.get_pyside_main_window = lambda _w: mw2
+    _install_fake_keysight(monkeypatch, dds=dds, dds_app=dds_app)
+
+    registry = ctx_mod.ContextRegistry("dds", slot="unit", contexts_directory=tmp_path)
+    ui = ui_mod.ContextUi("dds", registry)
+    ui.setup()
+
+    mw1_action = mw1.menuBar().find_action(ui_mod.MENU_NAME).menu().find_action("Copy for AI")
+    mw2_action = mw2.menuBar().find_action(ui_mod.MENU_NAME).menu().find_action("Copy for AI")
+
+    mw1_action.triggered.emit()
+    assert registry.list()[0]["design_or_cellview"].endswith("#Page1")
+    mw2_action.triggered.emit()
+    assert registry.list()[0]["design_or_cellview"].endswith("#Page2")
+
+    ui.stop()
+    assert mw1.menuBar().actions() == []
+    assert mw2.menuBar().actions() == []
+
+
+def test_codex_review_1_preexisting_duplicate_title_dds_ambiguous_resolves_at_click_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mw1 = _QMainWindow("report.dds")
+    mw2 = _QMainWindow("report.dds")
+    # Reversed topLevelWidgets order relative to dds_file.windows!
+    top_level = [mw2, mw1]
+    active_state: dict[str, object] = {"qt": None, "dds": None}
+    ctx_mod, ui_mod, _clip = _load_ui_and_context(
+        monkeypatch,
+        top_level_windows=top_level,
+        active_window_fn=lambda: active_state["qt"],
+    )
+
+    # Simulate Keysight ADS 2026's real Window.qwidget returning the SAME mw2 for both windows!
+    win1 = SimpleNamespace(
+        title="report.dds",
+        qwidget=mw2,
+        current_page=SimpleNamespace(name="Page1", selected_objects=[]),
+    )
+    win2 = SimpleNamespace(
+        title="report.dds",
+        qwidget=mw2,
+        current_page=SimpleNamespace(name="Page2", selected_objects=[]),
+    )
+    dds_file = SimpleNamespace(
+        name=str(tmp_path / "report.dds"),
+        data_path="",
+        windows=[win1, win2],
+        selected_objects=[],
+    )
+
+    registered: dict[str, object] = {}
+    dds = types.ModuleType("keysight.ads.dds")
+    dds.get_dds_files = lambda: [dds_file]
+    dds_app = types.ModuleType("keysight.ads.dds.app")
+    dds_app.register_window_callback = lambda cb: registered.setdefault("window", cb)
+    dds_app.register_popup_callback = lambda cb: registered.setdefault("popup", cb)
+    dds_app.unregister_window_callback = lambda _t: None
+    dds_app.unregister_popup_callback = lambda _t: None
+    dds_app.WindowChange = SimpleNamespace(OPENED="opened", CLOSED="closed")
+    dds_app.get_pyside_main_window = lambda _w: mw2
+    dds_app.current_window = lambda: active_state["dds"]
+    _install_fake_keysight(monkeypatch, dds=dds, dds_app=dds_app)
+
+    registry = ctx_mod.ContextRegistry("dds", slot="unit", contexts_directory=tmp_path)
+    ui = ui_mod.ContextUi("dds", registry)
+    ui.setup()
+
+    mw1_action = mw1.menuBar().find_action(ui_mod.MENU_NAME).menu().find_action("Copy for AI")
+    mw2_action = mw2.menuBar().find_action(ui_mod.MENU_NAME).menu().find_action("Copy for AI")
+    assert mw1_action is not None
+    assert mw2_action is not None
+
+    # 1. Without any disambiguating signal, clicking must NOT silently capture the wrong window.
+    mw1_action.triggered.emit()
+    assert registry.list() == []
+    assert ui.status()["state"] == "error"
+    assert "multiple DDS windows share this title" in str(ui.status()["last_error"])
+
+    # 2. When active window identity is live at click time, each menubar resolves its own window.
+    active_state["qt"] = mw1
+    active_state["dds"] = win1
+    mw1_action.triggered.emit()
+    assert registry.list()[0]["design_or_cellview"].endswith("#Page1")
+    assert ui.status()["state"] == "ready"
+
+    active_state["qt"] = mw2
+    active_state["dds"] = win2
+    mw2_action.triggered.emit()
+    assert registry.list()[0]["design_or_cellview"].endswith("#Page2")
+
+    # 3. Clicking inactive mw1 while mw2 is active does NOT cross-capture win2.
+    mw1_action.triggered.emit()
+    assert registry.list()[0]["design_or_cellview"].endswith("#Page1")
+
+    # 4. Closing win1 leaves only win2; mw2 resolves win2 cleanly even without activeWindow.
+    active_state["qt"] = None
+    active_state["dds"] = None
+    top_level.remove(mw1)
+    dds_file.windows.remove(win1)
+    registered["window"](dds_file, win1, dds_app.WindowChange.CLOSED)
+    mw2_action.triggered.emit()
+    assert registry.list()[0]["design_or_cellview"].endswith("#Page2")
+
+    ui.stop()
+    assert mw1.menuBar().actions() == []
+    assert mw2.menuBar().actions() == []
+
+
+def test_codex_review_2_server_select_dds_window_checks_identity_pass_before_title_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_addon_session_commands import load_server
+
+    server = load_server(monkeypatch)
+    wrk = tmp_path / "demo_wrk"
+    (wrk / "data").mkdir(parents=True)
+    real_dds = wrk / "report.dds"
+    real_dds.write_text("DDS", encoding="utf-8")
+
+    mw1 = _QMainWindow("report.dds")
+    mw2 = _QMainWindow("report.dds")
+    active_ref: dict[str, object] = {"win": mw2}
+    fake_app = SimpleNamespace(activeWindow=lambda: active_ref["win"])
+    monkeypatch.setattr(
+        server.QtWidgets,
+        "QApplication",
+        SimpleNamespace(instance=lambda: fake_app),
+    )
+
+    p1_obj = SimpleNamespace(name="PlotPage1")
+    p2_obj = SimpleNamespace(name="PlotPage2")
+    win1 = SimpleNamespace(
+        title="report.dds",
+        qwidget=mw1,
+        current_page=SimpleNamespace(name="Page1", selected_objects=[p1_obj]),
+    )
+    win2 = SimpleNamespace(
+        title="report.dds",
+        qwidget=mw2,
+        current_page=SimpleNamespace(name="Page2", selected_objects=[p2_obj]),
+    )
+    dds_file = SimpleNamespace(
+        name="report.dds",
+        data_path=str(wrk / "data"),
+        windows=[win1, win2],
+        selected_objects=[p1_obj, p2_obj],
+    )
+
+    rt = server._Runtime.__new__(server._Runtime)
+    rt.profile = "dds"
+    rt.slot = "unit"
+    rt.namespace = {"dds": SimpleNamespace(get_dds_files=lambda: [dds_file])}
+    rt.contexts = server.ContextRegistry("dds", slot="unit", contexts_directory=tmp_path)
+
+    # Pass 1 exact widget identity MUST beat Window 1's duplicate title!
+    assert rt._select_dds_window(dds_file) is win2
+    captured = rt._dispatch("context_capture_dds_file", {"path": str(real_dds)})
+    assert captured["design_or_cellview"].endswith("#Page2")
+    assert [item["name"] for item in captured["selection"]] == ["PlotPage2"]
+
+    # Raising qwidget property on win1 (like real ADS 2026) must NOT block Pass 1 match on win2.
+    class _BrokenQWidgetWin:
+        title = "report.dds"
+        current_page = SimpleNamespace(name="Page1", selected_objects=[p1_obj])
+
+        @property
+        def qwidget(self):
+            raise ValueError("The window does not have an associated QMainWindow.")
+
+    dds_file_raising = SimpleNamespace(
+        name="report.dds",
+        data_path=str(wrk / "data"),
+        windows=[_BrokenQWidgetWin(), win2],
+        selected_objects=[],
+    )
+    assert rt._select_dds_window(dds_file_raising) is win2
+
+    # Pass 2 title fallback works when Pass 1 finds no exact widget-identity match.
+    win_other = SimpleNamespace(title="other.dds")
+    win_titled = SimpleNamespace(title="report.dds")
+    dds_file_title_only = SimpleNamespace(windows=[win_other, win_titled])
+    assert rt._select_dds_window(dds_file_title_only) is win_titled
