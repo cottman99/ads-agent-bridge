@@ -378,19 +378,37 @@ class _Runtime:
             app = QtWidgets.QApplication.instance()
             active_qt = app.activeWindow() if app is not None else None
         if active_qt is not None:
+            active_id = id(active_qt)
+            # Pass 1: exact Qt widget identity across ALL candidate windows.
+            for win in windows:
+                for owner in (win, getattr(win, "_impl", None)):
+                    if owner is None:
+                        continue
+                    candidate = None
+                    with contextlib.suppress(Exception):
+                        candidate = getattr(owner, "qwidget", None)
+                    if candidate is None:
+                        continue
+                    if candidate is active_qt or id(candidate) == active_id:
+                        return win
+                    with contextlib.suppress(Exception):
+                        window_fn = getattr(candidate, "window", None)
+                        if callable(window_fn):
+                            top = window_fn()
+                            if top is active_qt or id(top) == active_id:
+                                return win
+            # Pass 2: title fallback ONLY when Pass 1 found no exact identity match.
             active_title = ""
             with contextlib.suppress(Exception):
                 active_title = str(active_qt.windowTitle() or "")
-            for win in windows:
-                with contextlib.suppress(Exception):
-                    if getattr(win, "qwidget", None) is active_qt:
-                        return win
-                for title_candidate in (
-                    getattr(win, "title", None),
-                    getattr(getattr(win, "_impl", None), "title", None),
-                ):
-                    if active_title and title_candidate == active_title:
-                        return win
+            if active_title:
+                for win in windows:
+                    for title_candidate in (
+                        getattr(win, "title", None),
+                        getattr(getattr(win, "_impl", None), "title", None),
+                    ):
+                        if title_candidate == active_title:
+                            return win
         return windows[0]
 
     def _design_from_window(self, window: Any) -> Any | None:

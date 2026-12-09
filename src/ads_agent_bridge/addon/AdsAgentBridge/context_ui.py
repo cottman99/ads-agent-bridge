@@ -332,6 +332,7 @@ class ContextUi:
         self._dds_callbacks: list[tuple[str, Any, Any]] = []
         self._dds_menus: list[tuple[Any, Any, Any, Any]] = []
         self._dds_bound_window_ids: set[int] = set()
+        self._dds_ambiguous_window_ids: set[int] = set()
         self._de_menus: list[tuple[Any, Any]] = []
         self._last_error: str | None = None
         self._surfaces: dict[str, str] = {}
@@ -703,22 +704,40 @@ class ContextUi:
         self._attach_existing_dds_windows()
         self._surfaces = {"dds-window": "available"}
 
-    def _attach_existing_dds_windows(self) -> None:
+    def _live_dds_windows(self) -> list[tuple[Any, Any]]:
         get_files = getattr(self._dds_module, "get_dds_files", None)
         if not callable(get_files):
-            return
+            return []
         try:
             files = list(get_files() or ())
         except Exception:
-            return
+            return []
+        pairs: list[tuple[Any, Any]] = []
         for dds_file in files:
             try:
                 windows = list(getattr(dds_file, "windows", ()) or ())
             except Exception:
                 windows = []
             for win in windows:
-                with contextlib.suppress(Exception):
-                    self._add_dds_window_menu(dds_file, win)
+                pairs.append((dds_file, win))
+        return pairs
+
+    def _attach_existing_dds_windows(self) -> None:
+        pairs = self._live_dds_windows()
+        direct_pairs: list[tuple[Any, Any]] = []
+        fallback_pairs: list[tuple[Any, Any]] = []
+        for dds_file, win in pairs:
+            direct_qt = self._dds_window_qwidget(win)
+            if direct_qt is not None and self._qwidget_is_unique(win, direct_qt, pairs):
+                direct_pairs.append((dds_file, win))
+            else:
+                fallback_pairs.append((dds_file, win))
+        for dds_file, win in direct_pairs:
+            with contextlib.suppress(Exception):
+                self._add_dds_window_menu(dds_file, win)
+        for dds_file, win in fallback_pairs:
+            with contextlib.suppress(Exception):
+                self._add_dds_window_menu(dds_file, win)
 
     def _register_dds_callback(self, kind: str, callback: Any) -> None:
         register = getattr(self._dds_app, f"register_{kind}_callback")
@@ -732,6 +751,7 @@ class ContextUi:
                     menubar.removeAction(menu_action)
         self._dds_menus = []
         self._dds_bound_window_ids.clear()
+        self._dds_ambiguous_window_ids.clear()
         for kind, token, callback in reversed(self._dds_callbacks):
             unregister = getattr(self._dds_app, f"unregister_{kind}_callback", None)
             if not callable(unregister):
@@ -752,14 +772,29 @@ class ContextUi:
             self._prune_dds_window_binding(window)
 
     def _prune_dds_window_binding(self, window: Any) -> None:
+        live_top_level_ids: set[int] | None = None
+        application = QtWidgets.QApplication.instance()
+        top_level_fn = (
+            getattr(application, "topLevelWidgets", None) if application is not None else None
+        )
+        if callable(top_level_fn):
+            with contextlib.suppress(Exception):
+                live_top_level_ids = {id(w) for w in list(top_level_fn() or ())}
+
         remaining: list[tuple[Any, Any, Any, Any]] = []
         for entry in self._dds_menus:
-            main_win, _menubar, _menu_action, bound_win = entry
-            same = False
-            with contextlib.suppress(Exception):
-                same = bound_win is window or bound_win == window
-            if same:
+            main_win, menubar, menu_action, bound_win = entry
+            remove = False
+            if bound_win is not None:
+                remove = self._same_dds_window(bound_win, window)
+            elif live_top_level_ids is not None:
+                remove = id(main_win) not in live_top_level_ids
+            if remove:
+                with contextlib.suppress(Exception):
+                    if menu_action is not None:
+                        menubar.removeAction(menu_action)
                 self._dds_bound_window_ids.discard(id(main_win))
+                self._dds_ambiguous_window_ids.discard(id(main_win))
             else:
                 remaining.append(entry)
         self._dds_menus = remaining
@@ -814,46 +849,341 @@ class ContextUi:
                 ):
                     menubar.removeAction(action)
 
-    def _find_dds_main_window(self, window: Any) -> Any | None:
-        title = self._dds_window_title(window)
+    @staticmethod
+    def _same_dds_window(left: Any, right: Any) -> bool:
+        if left is None or right is None:
+            return False
+        if left is right:
+            return True
+        left_impl = getattr(left, "_impl", None)
+        right_impl = getattr(right, "_impl", None)
+        if left_impl is not None and right_impl is not None:
+            with contextlib.suppress(Exception):
+                return bool(left_impl == right_impl)
+        left_uid = getattr(left, "uid", None)
+        right_uid = getattr(right, "uid", None)
+        if left_uid is not None and right_uid is not None:
+            return left_uid == right_uid
+        return False
+
+    @staticmethod
+    def _dds_window_qwidget(window: Any) -> Any | None:
+        if window is None:
+            return None
+        for owner in (window, getattr(window, "_impl", None)):
+            if owner is None:
+                continue
+            candidate = None
+            with contextlib.suppress(Exception):
+                candidate = getattr(owner, "qwidget", None)
+            if candidate is None:
+                continue
+            if callable(getattr(candidate, "menuBar", None)):
+                return candidate
+            with contextlib.suppress(Exception):
+                top = _safe_call(candidate, "window")
+                if top is not None and callable(getattr(top, "menuBar", None)):
+                    return top
+        return None
+
+    @classmethod
+    def _dds_window_matches_qt(cls, window: Any, qt_window: Any) -> bool:
+        if window is None or qt_window is None:
+            return False
+        direct = cls._dds_window_qwidget(window)
+        if direct is qt_window:
+            return True
+        for owner in (window, getattr(window, "_impl", None)):
+            if owner is None:
+                continue
+            with contextlib.suppress(Exception):
+                if getattr(owner, "qwidget", None) is qt_window:
+                    return True
+        return False
+
+    def _qwidget_is_unique(
+        self, window: Any, direct_qt: Any, live_pairs: list[tuple[Any, Any]]
+    ) -> bool:
+        if direct_qt is None:
+            return False
+        for _file, other_win in live_pairs:
+            if self._same_dds_window(other_win, window):
+                continue
+            if self._dds_window_qwidget(other_win) is direct_qt:
+                return False
+        return True
+
+    def _dds_top_level_main_windows(self, title: str) -> list[Any]:
+        if not title:
+            return []
         application = QtWidgets.QApplication.instance()
         top_level_fn = (
             getattr(application, "topLevelWidgets", None) if application is not None else None
         )
-        if title and callable(top_level_fn):
-            qmainwindow_cls = getattr(QtWidgets, "QMainWindow", None)
-            with contextlib.suppress(Exception):
-                matches = []
-                for widget in list(top_level_fn() or ()):
-                    if qmainwindow_cls is not None and not isinstance(widget, qmainwindow_cls):
-                        continue
-                    if not callable(getattr(widget, "menuBar", None)):
-                        continue
-                    w_title = _safe_call(widget, "windowTitle")
-                    if w_title == title:
-                        matches.append(widget)
-                unbound = [w for w in matches if id(w) not in self._dds_bound_window_ids]
-                for candidate in unbound:
-                    menubar = candidate.menuBar()
-                    if menubar is not None and not self._menubar_has_owned_menu(menubar):
-                        return candidate
-                if unbound:
-                    return unbound[0]
-                if matches:
-                    return None
+        if not callable(top_level_fn):
+            return []
+        qmainwindow_cls = getattr(QtWidgets, "QMainWindow", None)
+        matches: list[Any] = []
+        with contextlib.suppress(Exception):
+            for widget in list(top_level_fn() or ()):
+                if qmainwindow_cls is not None and not isinstance(widget, qmainwindow_cls):
+                    continue
+                if not callable(getattr(widget, "menuBar", None)):
+                    continue
+                if _safe_call(widget, "windowTitle") == title:
+                    matches.append(widget)
+        return matches
 
+    def _resolve_dds_main_window(self, window: Any) -> tuple[Any | None, bool]:
+        live_pairs = self._live_dds_windows()
+
+        # 1. Direct unique Qt widget identity always takes priority over title scan.
+        direct_qt = self._dds_window_qwidget(window)
+        if direct_qt is not None and self._qwidget_is_unique(window, direct_qt, live_pairs):
+            return direct_qt, False
+
+        title = self._dds_window_title(window)
+        matches = self._dds_top_level_main_windows(title)
+
+        # 2. Direct SDK helper when title is unique (avoid Keysight's duplicate-title bug).
         getter = getattr(self._dds_app, "get_pyside_main_window", None) or getattr(
             self._dds_app, "get_pyside2_main_window", None
         )
-        if callable(getter):
+        if len(matches) <= 1 and callable(getter):
             with contextlib.suppress(Exception):
-                return getter(window)
-        with contextlib.suppress(Exception):
-            return getattr(window, "qwidget", None)
+                sdk_main = getter(window)
+                if (
+                    sdk_main is not None
+                    and callable(getattr(sdk_main, "menuBar", None))
+                    and (not matches or sdk_main is matches[0])
+                ):
+                    return sdk_main, False
+
+        # 3. topLevelWidgets() title scan fallback.
+        if matches:
+            claimed_by_other_qwidget: set[int] = set()
+            for _file, other_win in live_pairs:
+                if self._same_dds_window(other_win, window):
+                    continue
+                other_qt = self._dds_window_qwidget(other_win)
+                if other_qt is not None and self._qwidget_is_unique(
+                    other_win, other_qt, live_pairs
+                ):
+                    claimed_by_other_qwidget.add(id(other_qt))
+
+            unbound = [
+                w
+                for w in matches
+                if id(w) not in self._dds_bound_window_ids and id(w) not in claimed_by_other_qwidget
+            ]
+            if not unbound:
+                return None, False
+
+            candidate = next(
+                (
+                    w
+                    for w in unbound
+                    if (menubar := w.menuBar()) is not None
+                    and not self._menubar_has_owned_menu(menubar)
+                ),
+                unbound[0],
+            )
+            if len(matches) == 1:
+                return candidate, False
+
+            # Multiple Qt QMainWindows share this title without 1-to-1 qwidget identity.
+            # Only bind statically when every other matching QMainWindow was already bound
+            # unambiguously and this is the sole remaining unbound window for this title.
+            bound_dds_wins = [bw for _mw, _mb, _act, bw in self._dds_menus if bw is not None]
+            unbound_same_title_dds = [
+                win
+                for _file, win in live_pairs
+                if self._dds_window_title(win) == title
+                and not any(self._same_dds_window(win, bw) for bw in bound_dds_wins)
+            ]
+            has_ambiguous_sibling = any(id(w) in self._dds_ambiguous_window_ids for w in matches)
+            is_ambiguous = (
+                len(unbound) > 1 or has_ambiguous_sibling or len(unbound_same_title_dds) > 1
+            )
+            return candidate, is_ambiguous
+
+        return None, False
+
+    def _find_dds_main_window(self, window: Any) -> Any | None:
+        main_window, _ambiguous = self._resolve_dds_main_window(window)
+        return main_window
+
+    def _active_dds_window_from_sdk(self, pool: list[tuple[Any, Any]]) -> Any | None:
+        for container in (self._dds_app, self._dds_module):
+            if container is None:
+                continue
+            for attr in (
+                "current_window",
+                "active_window",
+                "get_current_window",
+                "get_active_window",
+            ):
+                member = getattr(container, attr, None)
+                if member is None:
+                    continue
+                with contextlib.suppress(Exception):
+                    cand = member() if callable(member) else member
+                    if cand is not None:
+                        return cand
+
+        seen_files: list[Any] = []
+        for dds_file, _win in pool:
+            if not any(dds_file is existing for existing in seen_files):
+                seen_files.append(dds_file)
+        file_active_wins: list[Any] = []
+        for dds_file in seen_files:
+            for attr in (
+                "current_window",
+                "active_window",
+                "get_current_window",
+                "get_active_window",
+            ):
+                member = getattr(dds_file, attr, None)
+                if member is None:
+                    continue
+                with contextlib.suppress(Exception):
+                    cand = member() if callable(member) else member
+                    if cand is not None:
+                        file_active_wins.append(cand)
+                        break
+        if len(file_active_wins) == 1:
+            return file_active_wins[0]
+
+        flagged: list[Any] = []
+        for _dds_file, win in pool:
+            for attr in ("is_active", "has_focus", "isActiveWindow"):
+                member = getattr(win, attr, None)
+                if member is None:
+                    continue
+                with contextlib.suppress(Exception):
+                    if bool(member() if callable(member) else member):
+                        flagged.append(win)
+                        break
+        if len(flagged) == 1:
+            return flagged[0]
         return None
 
+    def _active_dds_file_from_sdk(self) -> Any | None:
+        for container in (self._dds_app, self._dds_module):
+            if container is None:
+                continue
+            for attr in (
+                "current_dds_file",
+                "active_dds_file",
+                "get_current_dds_file",
+                "get_active_dds_file",
+            ):
+                member = getattr(container, attr, None)
+                if member is None:
+                    continue
+                with contextlib.suppress(Exception):
+                    cand = member() if callable(member) else member
+                    if cand is not None:
+                        return cand
+        return None
+
+    def _resolve_live_dds_target(
+        self, main_window: Any, *, fallback_file: Any = None, fallback_title: str = ""
+    ) -> tuple[Any, Any | None]:
+        live_pairs = self._live_dds_windows()
+
+        # Pass 1: exact unique qwidget identity across all live DDS windows.
+        qwidget_matches = [
+            (dds_file, win)
+            for dds_file, win in live_pairs
+            if self._dds_window_matches_qt(win, main_window)
+        ]
+        if len(qwidget_matches) == 1:
+            return qwidget_matches[0]
+
+        title = _safe_call(main_window, "windowTitle")
+        if not isinstance(title, str) or not title:
+            title = fallback_title
+        title_matches = [
+            (dds_file, win)
+            for dds_file, win in live_pairs
+            if title and self._dds_window_title(win) == title
+        ]
+        pool = title_matches if title_matches else live_pairs
+        if len(pool) == 1:
+            return pool[0]
+
+        if len(pool) > 1:
+            filtered_pool = [
+                (dds_file, win)
+                for dds_file, win in pool
+                if (qw := self._dds_window_qwidget(win)) is None
+                or qw is main_window
+                or not self._qwidget_is_unique(win, qw, live_pairs)
+            ]
+            if filtered_pool:
+                pool = filtered_pool
+            if len(pool) == 1:
+                return pool[0]
+
+        active_qt = None
+        with contextlib.suppress(Exception):
+            app = QtWidgets.QApplication.instance()
+            active_qt = app.activeWindow() if app is not None else None
+
+        active_dds_win = self._active_dds_window_from_sdk(pool)
+        if active_dds_win is not None:
+            active_matches = [
+                pair for pair in pool if self._same_dds_window(pair[1], active_dds_win)
+            ]
+            if len(active_matches) == 1:
+                if active_qt is None or active_qt is main_window:
+                    return active_matches[0]
+                others = [
+                    pair
+                    for pair in pool
+                    if not self._same_dds_window(pair[1], active_matches[0][1])
+                ]
+                if len(others) == 1:
+                    return others[0]
+
+        active_dds_file = self._active_dds_file_from_sdk()
+        if active_dds_file is not None:
+            file_matches = [
+                pair
+                for pair in pool
+                if pair[0] is active_dds_file
+                or (
+                    getattr(pair[0], "_impl", None) is not None
+                    and getattr(pair[0], "_impl", None) == getattr(active_dds_file, "_impl", None)
+                )
+            ]
+            if len(file_matches) == 1:
+                if active_qt is None or active_qt is main_window:
+                    return file_matches[0]
+                others = [pair for pair in pool if pair[0] is not file_matches[0][0]]
+                if len(others) == 1:
+                    return others[0]
+
+        if len(pool) > 1:
+            raise RuntimeError(
+                "multiple DDS windows share this title; right-click inside the target page and "
+                "choose Copy for AI"
+            )
+        if fallback_file is not None:
+            return fallback_file, None
+        raise RuntimeError("no live DDS window matches this menu")
+
+    def _capture_dds_for_main_window(
+        self, main_window: Any, *, fallback_file: Any = None, fallback_title: str = ""
+    ) -> dict[str, Any]:
+        dds_file, window = self._resolve_live_dds_target(
+            main_window, fallback_file=fallback_file, fallback_title=fallback_title
+        )
+        return self._capture_dds(dds_file, window)
+
     def _add_dds_window_menu(self, dds_file: Any, window: Any) -> None:
-        main_window = self._find_dds_main_window(window)
+        main_window, is_ambiguous = self._resolve_dds_main_window(window)
         if main_window is None:
             return
         if id(main_window) in self._dds_bound_window_ids:
@@ -869,12 +1199,30 @@ class ContextUi:
         shortcut = _configured_shortcut()
         if shortcut:
             _safe_call(action, "setShortcut", shortcut)
-        action.triggered.connect(
-            self._guard(lambda *_ignored, file=dds_file, win=window: self._capture_dds(file, win))
-        )
+        if is_ambiguous:
+            fallback_title = self._dds_window_title(window)
+            action.triggered.connect(
+                self._guard(
+                    lambda *_ignored, mw=main_window, file=dds_file, title=fallback_title: (
+                        self._capture_dds_for_main_window(
+                            mw, fallback_file=file, fallback_title=title
+                        )
+                    )
+                )
+            )
+        else:
+            action.triggered.connect(
+                self._guard(
+                    lambda *_ignored, file=dds_file, win=window: self._capture_dds(file, win)
+                )
+            )
         menu_action = _safe_call(context_menu, "menuAction")
-        self._dds_menus.append((main_window, menubar, menu_action, window))
+        self._dds_menus.append(
+            (main_window, menubar, menu_action, None if is_ambiguous else window)
+        )
         self._dds_bound_window_ids.add(id(main_window))
+        if is_ambiguous:
+            self._dds_ambiguous_window_ids.add(id(main_window))
 
     def _capture_dds(self, dds_file: Any, window: Any) -> dict[str, Any]:
         return self._copy(self.registry.capture_dds(dds_file, window))

@@ -156,11 +156,11 @@ def test_docs_operations_return_flat_v2_data(
 def test_eda_inspect_live_patch_and_rollback_return_flat_v2_data(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[tuple[str, dict, str | None, str]] = []
+    calls: list[tuple[str, dict, str | None, str, int | None]] = []
 
-    def fake_bridge_request(command, args, slot, profile, timeout=15):
+    def fake_bridge_request(command, args, slot, profile, timeout=15, pid=None):
         del timeout
-        calls.append((command, args, slot, profile))
+        calls.append((command, args, slot, profile, pid))
         if command == "session_info":
             return {
                 "ok": True,
@@ -252,6 +252,7 @@ def test_eda_inspect_live_patch_and_rollback_return_flat_v2_data(
     assert rb.data["patch_id"] == "p_1"
     assert rb.data["rolled_back"] is True
     assert rb.data["rollback_mode"] == "revert_unsaved"
+    assert all(call_pid == 1001 for _cmd, _args, _slot, _prof, call_pid in calls)
 
 
 def test_copy_solve_detaches_with_accepted_and_job_status_cancel_work(
@@ -369,3 +370,158 @@ def test_context_get_matches_golden_v2_envelope_shape(
     assert resp["error"] is None
     assert resp["data"]["contexts"][ref["id"]] == ref
     assert resp["data"]["missing"] == []
+
+
+def test_same_slot_pid_qualified_sessions_are_probed_and_targeted_independently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ads_agent_bridge import bridge_client
+
+    monkeypatch.setenv("ADS_AGENT_HOME", str(tmp_path / "home"))
+    runtime_dir = tmp_path / "home" / "runtime"
+    runtime_dir.mkdir(parents=True)
+    sessions_meta = {
+        1001: {
+            "slot": "ads2026",
+            "profile": "de",
+            "host": "127.0.0.1",
+            "port": 51001,
+            "token": "tok-1001",
+            "pid": 1001,
+            "started_at": "2026-12-09T01:00:00Z",
+            "workspace": "/work/lna_wrk",
+            "cellview": "lna_lib:LNA:schematic",
+        },
+        2002: {
+            "slot": "ads2026",
+            "profile": "de",
+            "host": "127.0.0.1",
+            "port": 51002,
+            "token": "tok-2002",
+            "pid": 2002,
+            "started_at": "2026-12-09T02:00:00Z",
+            "workspace": "/work/pa_wrk",
+            "cellview": "pa_lib:PA:layout",
+        },
+    }
+    for pid, meta in sessions_meta.items():
+        (runtime_dir / f"session-ads2026-de-{pid}.json").write_text(
+            json.dumps(
+                {
+                    key: meta[key]
+                    for key in ("slot", "profile", "host", "port", "token", "pid", "started_at")
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    inst = _make_instance(tmp_path)
+    monkeypatch.setattr(runtime_adapter, "configured_instances", lambda: [inst])
+    monkeypatch.setattr(bridge_client, "pid_running", lambda pid: pid in sessions_meta)
+
+    contacted: list[tuple[int, str]] = []
+
+    def fake_request_session(session, command, args, timeout):
+        del timeout
+        pid = int(session["pid"])
+        meta = sessions_meta[pid]
+        contacted.append((pid, command))
+        if command == "session_info":
+            return {
+                "ok": True,
+                "result": {
+                    "workspace": meta["workspace"],
+                    "cellview": meta["cellview"],
+                    "open_cellviews": [meta["cellview"]],
+                },
+            }
+        if command == "eda.inspect":
+            return {
+                "ok": True,
+                "stdout": "",
+                "stderr": "",
+                "result": {"result": {"pid": pid}, "workspace": meta["workspace"]},
+            }
+        if command == "eda.live_patch":
+            return {
+                "ok": True,
+                "stdout": "",
+                "stderr": "",
+                "result": {
+                    "patch_id": args["patch_id"],
+                    "rollback_mode": "revert_unsaved",
+                    "rollback_scope": "patch_only",
+                    "result": {"pid": pid},
+                },
+            }
+        if command == "eda.rollback":
+            return {
+                "ok": True,
+                "result": {
+                    "patch_id": args["patch_id"],
+                    "rolled_back": True,
+                    "rollback_mode": "revert_unsaved",
+                    "detail": f"reverted on pid {pid}",
+                },
+            }
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(bridge_client, "_request_session", fake_request_session)
+
+    rt = runtime_adapter.build_runtime(tmp_path / "ledger.sqlite3")
+
+    # 1. bridge.info probes BOTH same-slot PID-qualified sessions cleanly
+    info = rt.execute(RequestEnvelope(operation="bridge.info", target={}, payload={}))
+    assert info.ok is True
+    by_pid = {s["pid"]: s for s in info.data["sessions"]}
+    assert set(by_pid) == {1001, 2002}
+    assert by_pid[1001]["reachable"] is True
+    assert by_pid[1001]["workspace"] == "/work/lna_wrk"
+    assert by_pid[2002]["reachable"] is True
+    assert by_pid[2002]["workspace"] == "/work/pa_wrk"
+
+    # 2. eda.inspect routes by workspace to PID 2002 even though slot is shared
+    insp_pa = rt.execute(
+        RequestEnvelope(
+            operation="eda.inspect",
+            target={"workspace_or_project": "/work/pa_wrk"},
+            payload={"code": "result = {'ok': True}"},
+        )
+    )
+    assert insp_pa.ok is True
+    assert insp_pa.data["result"] == {"pid": 2002}
+
+    # 3. eda.inspect with EXPLICIT shared slot + workspace routes to PID 1001
+    insp_lna = rt.execute(
+        RequestEnvelope(
+            operation="eda.inspect",
+            target={"slot": "ads2026", "workspace_or_project": "/work/lna_wrk"},
+            payload={"code": "result = {'ok': True}"},
+        )
+    )
+    assert insp_lna.ok is True
+    assert insp_lna.data["result"] == {"pid": 1001}
+
+    # 4. eda.live_patch with EXPLICIT shared slot + session.pid routes to PID 2002
+    patch_pa = rt.execute(
+        RequestEnvelope(
+            operation="eda.live_patch",
+            target={"slot": "ads2026", "session": {"pid": 2002}},
+            payload={"code": "result = {'ok': True}", "patch_id": "p_pid_2002"},
+            idempotency_key="idem_pid_patch",
+        )
+    )
+    assert patch_pa.ok is True
+    assert patch_pa.data["result"] == {"pid": 2002}
+
+    # 5. eda.rollback routes to PID 1001 by workspace
+    rb_lna = rt.execute(
+        RequestEnvelope(
+            operation="eda.rollback",
+            target={"workspace_or_project": "/work/lna_wrk"},
+            payload={"patch_id": "p_pid_1001"},
+            idempotency_key="idem_pid_rb",
+        )
+    )
+    assert rb_lna.ok is True
+    assert rb_lna.data["detail"] == "reverted on pid 1001"
