@@ -171,7 +171,9 @@ def test_live_patch_wraps_transaction_and_retires_rollback() -> None:
     assert design.instances["R1"].parameters["R"].value == "75 Ohm"
 
     assert len(design._undo_stack) == 1
-    with pytest.raises(ExecutionError, match="In-place programmatic rollback has been retired") as exc:
+    with pytest.raises(
+        ExecutionError, match="In-place programmatic rollback has been retired"
+    ) as exc:
         rt._eda_live_rollback({"patch_id": "p_undo_1"})
     assert exc.value.code == "unsupported_operation"
     assert compute_cellview_fingerprint(design) != pre_fp
@@ -374,14 +376,20 @@ def test_branch_design_save_conflict_and_validation_preserves_branch(monkeypatch
     assert created_cells["coupler_br"]._closed == 1
 
     with pytest.raises(ExecutionError) as exc:
-        rt._eda_live_run({"branch_name": "coupler_br", "code": "raise AssertionError('must not run')"})
+        rt._eda_live_run(
+            {"branch_name": "coupler_br", "code": "raise AssertionError('must not run')"}
+        )
     assert exc.value.code == "branch_conflict"
     assert created_cells["coupler_br"]._saved == 1
     with pytest.raises(ExecutionError) as exc:
-        rt._eda_live_run({
-            "branch_name": "failed_branch", "code": "result = True",
-            "validate_code": "return False", "save_policy": "auto_save",
-        })
+        rt._eda_live_run(
+            {
+                "branch_name": "failed_branch",
+                "code": "result = True",
+                "validate_code": "return False",
+                "save_policy": "auto_save",
+            }
+        )
     assert exc.value.evidence["partial_mutation_possible"] is True
     assert created_cells["failed_branch"]._saved == 0
     assert created_cells["failed_branch"]._closed == 0
@@ -763,36 +771,40 @@ def test_ads_background_in_place_skips_copy_and_double_launch(tmp_path: Path, mo
     assert worker_calls[0]["workspace"] == str(ws.resolve())
     assert not any(p.name.startswith("live_wrk_patch_") for p in tmp_path.iterdir())
 
+
 @pytest.fixture
 def save_runtime(tmp_path):
     design = _FakeDesign()
     design.library = SimpleNamespace(path=tmp_path)
-    target = tmp_path / design.cell_name / design.view_name / 'layout.oa'
+    target = tmp_path / design.cell_name / design.view_name / "layout.oa"
     target.parent.mkdir(parents=True)
-    target.write_text('before')
-    state = {'dirty': False, 'saves': 0, 'runs': 0}
+    target.write_text("before")
+    state = {"dirty": False, "saves": 0, "runs": 0}
 
     def save():
-        state['saves'] += 1
-        target.write_text('after')
+        state["saves"] += 1
+        target.write_text("after")
         os.utime(target, ns=(1_000_000_000, 1_000_000_000))
-        state['dirty'] = False
+        state["dirty"] = False
 
     design.save_design = save
     design.state = state
-    rt = _Runtime('de', 'save_slot')
-    rt.namespace['de'] = SimpleNamespace(
+    rt = _Runtime("de", "save_slot")
+    rt.namespace["de"] = SimpleNamespace(
         workspace_is_open=lambda: True,
         active_workspace=lambda: SimpleNamespace(path=str(tmp_path)),
         db=SimpleNamespace(Transaction=_FakeTransaction),
     )
-    rt.namespace['de_app'] = SimpleNamespace(
-        current_window=lambda: object(), get_design_in_uu_from_window=lambda win: design,
+    rt.namespace["de_app"] = SimpleNamespace(
+        current_window=lambda: object(),
+        get_design_in_uu_from_window=lambda win: design,
     )
-    rt.namespace['ael'] = SimpleNamespace(call=SimpleNamespace(
-        de_get_design_context_from_name=lambda cv: cv,
-        db_design_is_modified=lambda dc: state['dirty'],
-    ))
+    rt.namespace["ael"] = SimpleNamespace(
+        call=SimpleNamespace(
+            de_get_design_context_from_name=lambda cv: cv,
+            db_design_is_modified=lambda dc: state["dirty"],
+        )
+    )
     return rt, design, state
 
 
@@ -805,60 +817,67 @@ result = True
 """
 
 
-@pytest.mark.parametrize('policy', ['user_approval', 'agent_decided', 'auto_save'])
+@pytest.mark.parametrize("policy", ["user_approval", "agent_decided", "auto_save"])
 def test_live_save_policy_and_independent_observations(save_runtime, policy):
     rt, design, state = save_runtime
-    result = rt._eda_live_run({
-        'code': _MUTATE, 'save_policy': policy,
-        'validate_code': "assert context['design'].state['saves'] == 0\nreturn {'ok': True}",
-    })
-    saved = policy == 'auto_save'
-    assert state['runs'] == 1
-    assert state['saves'] == int(saved)
-    assert result['save_policy'] == policy
-    assert result['save_result'] == ('saved' if saved else 'not_saved')
-    assert result['source_disk_state'] == ('changed' if saved else 'unchanged')
-    assert result['target_dirty'] is (not saved)
-    assert result['pre_modified'] is False
+    result = rt._eda_live_run(
+        {
+            "code": _MUTATE,
+            "save_policy": policy,
+            "validate_code": "assert context['design'].state['saves'] == 0\nreturn {'ok': True}",
+        }
+    )
+    saved = policy == "auto_save"
+    assert state["runs"] == 1
+    assert state["saves"] == int(saved)
+    assert result["save_policy"] == policy
+    assert result["save_result"] == ("saved" if saved else "not_saved")
+    assert result["source_disk_state"] == ("changed" if saved else "unchanged")
+    assert result["target_dirty"] is (not saved)
+    assert result["pre_modified"] is False
     assert len(design._undo_stack) == 1
 
 
 def test_save_failure_does_not_repeat_code(save_runtime):
     rt, design, state = save_runtime
+
     def fail():
-        state['saves'] += 1
-        raise OSError('disk full')
+        state["saves"] += 1
+        raise OSError("disk full")
+
     design.save_design = fail
-    result = rt._eda_live_run({'code': _MUTATE, 'save_policy': 'auto_save'})
-    assert result['save_result'] == 'failed'
-    assert result['save_warning'] == 'disk full'
-    assert result['source_disk_state'] == 'unchanged'
-    assert result['target_dirty'] is True
-    assert state['runs'] == state['saves'] == 1
+    result = rt._eda_live_run({"code": _MUTATE, "save_policy": "auto_save"})
+    assert result["save_result"] == "failed"
+    assert result["save_warning"] == "disk full"
+    assert result["source_disk_state"] == "unchanged"
+    assert result["target_dirty"] is True
+    assert state["runs"] == state["saves"] == 1
 
 
-@pytest.mark.parametrize('validation', ["return {'ok': False}", "raise ValueError('bad validation')"])
+@pytest.mark.parametrize(
+    "validation", ["return {'ok': False}", "raise ValueError('bad validation')"]
+)
 def test_validation_failure_preserves_clean_design_mutation(save_runtime, validation):
     rt, design, state = save_runtime
     with pytest.raises(ExecutionError) as exc:
-        rt._eda_live_run({'code': _MUTATE, 'save_policy': 'auto_save', 'validate_code': validation})
-    assert exc.value.evidence['partial_mutation_possible'] is True
-    assert exc.value.evidence['save_result'] == 'not_saved'
-    assert exc.value.evidence['target_dirty'] is True
-    assert exc.value.evidence['source_disk_state'] == 'unchanged'
-    assert design.instances['R1'].parameters['R'].value == '99 Ohm'
-    assert state['saves'] == 0
+        rt._eda_live_run({"code": _MUTATE, "save_policy": "auto_save", "validate_code": validation})
+    assert exc.value.evidence["partial_mutation_possible"] is True
+    assert exc.value.evidence["save_result"] == "not_saved"
+    assert exc.value.evidence["target_dirty"] is True
+    assert exc.value.evidence["source_disk_state"] == "unchanged"
+    assert design.instances["R1"].parameters["R"].value == "99 Ohm"
+    assert state["saves"] == 0
 
 
 def test_unknown_observations_and_dds_auto_save(save_runtime):
     rt, design, state = save_runtime
-    del rt.namespace['ael']
+    del rt.namespace["ael"]
     del design.library
-    result = rt._eda_live_run({'code': 'result = True'})
-    assert result['source_disk_state'] == 'unknown'
-    assert result['target_dirty'] is None
-    rt.profile = 'dds'
-    result = rt._eda_live_run({'code': 'result = True', 'save_policy': 'auto_save'})
-    assert result['save_result'] == 'not_saved'
-    assert 'DDS' in result['save_warning']
-    assert state['saves'] == 0
+    result = rt._eda_live_run({"code": "result = True"})
+    assert result["source_disk_state"] == "unknown"
+    assert result["target_dirty"] is None
+    rt.profile = "dds"
+    result = rt._eda_live_run({"code": "result = True", "save_policy": "auto_save"})
+    assert result["save_result"] == "not_saved"
+    assert "DDS" in result["save_warning"]
+    assert state["saves"] == 0

@@ -646,7 +646,9 @@ class _Runtime:
                     tx_type = getattr(getattr(de, "db", None), "Transaction", None)
 
         if not is_inspect and branch_name and (design is None or db_uu_mod is None):
-            raise ExecutionError("unsupported_operation", "Branch creation requires a DE design and db_uu")
+            raise ExecutionError(
+                "unsupported_operation", "Branch creation requires a DE design and db_uu"
+            )
 
         if not is_inspect and branch_name and design is not None and db_uu_mod is not None:
             lib_name = str(getattr(design, "lib_name", "") or "").strip()
@@ -665,7 +667,9 @@ class _Runtime:
             else:
                 raise ExecutionError("unsupported_operation", "Cannot check branch cell existence")
             if branch_exists:
-                raise ExecutionError("branch_conflict", f"Branch cell already exists: {branch_name}")
+                raise ExecutionError(
+                    "branch_conflict", f"Branch cell already exists: {branch_name}"
+                )
             branch_design = None
             if branch_design is None:
                 creator = (
@@ -697,8 +701,12 @@ class _Runtime:
         target_file = None
         with contextlib.suppress(Exception):
             if self.profile == "de" and design is not None:
-                target_file = (Path(design.library.path) / design.cell_name
-                               / design.view_name / f"{design.view_name}.oa")
+                target_file = (
+                    Path(design.library.path)
+                    / design.cell_name
+                    / design.view_name
+                    / f"{design.view_name}.oa"
+                )
 
         def observe_mtime():
             if target_file is None:
@@ -719,8 +727,13 @@ class _Runtime:
             after = observe_mtime()
             return {
                 "save_policy": save_policy,
-                "source_disk_state": ("unknown" if pre_mtime is None or after is None
-                                      else "unchanged" if pre_mtime == after else "changed"),
+                "source_disk_state": (
+                    "unknown"
+                    if pre_mtime is None or after is None
+                    else "unchanged"
+                    if pre_mtime == after
+                    else "changed"
+                ),
                 "target_dirty": observe_dirty(),
                 "save_result": save_result,
             }
@@ -773,7 +786,8 @@ class _Runtime:
         rollback_scope = rollback_mode
         rollback_warning = (
             "Press Ctrl+Z once in ADS to undo this transaction."
-            if rollback_mode == "manual_undo" else None
+            if rollback_mode == "manual_undo"
+            else None
         )
 
         validation_result = None
@@ -788,9 +802,14 @@ class _Runtime:
                 )
             except Exception as exc:
                 raise ExecutionError(
-                    "validation_failed", str(exc), phase="validation",
-                    evidence={"partial_mutation_possible": True, "program_result": program_result,
-                              **observations()},
+                    "validation_failed",
+                    str(exc),
+                    phase="validation",
+                    evidence={
+                        "partial_mutation_possible": True,
+                        "program_result": program_result,
+                        **observations(),
+                    },
                 ) from exc
             val_failed = validation_result is False or (
                 isinstance(validation_result, dict)

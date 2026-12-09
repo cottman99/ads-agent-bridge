@@ -853,7 +853,13 @@ class AdsAdapter(Adapter):
             "validation_result": inner.get("validation_result"),
             "elapsed_ms": inner.get("elapsed_ms"),
         }
-        for key in ("save_policy", "source_disk_state", "target_dirty", "save_result", "save_warning"):
+        for key in (
+            "save_policy",
+            "source_disk_state",
+            "target_dirty",
+            "save_result",
+            "save_warning",
+        ):
             if key in inner:
                 data[key] = inner[key]
         if inner.get("rollback_warning"):

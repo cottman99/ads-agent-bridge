@@ -225,7 +225,11 @@ def test_eda_inspect_live_patch_and_rollback_return_flat_v2_data(
         RequestEnvelope(
             operation="eda.live_patch",
             target=target,
-            payload={"code": "result = {'r': '75 Ohm'}", "patch_id": "p_1", "save_policy": save_policy},
+            payload={
+                "code": "result = {'r': '75 Ohm'}",
+                "patch_id": "p_1",
+                "save_policy": save_policy,
+            },
             idempotency_key="idem_patch_1",
         )
     )
