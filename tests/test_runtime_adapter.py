@@ -153,8 +153,9 @@ def test_docs_operations_return_flat_v2_data(
     assert any(item["name"] == "inspect_citi" for item in sym.data["symbols"])
 
 
+@pytest.mark.parametrize("save_policy", ["user_approval", "agent_decided", "auto_save"])
 def test_eda_inspect_live_patch_and_rollback_return_flat_v2_data(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, save_policy: str
 ) -> None:
     calls: list[tuple[str, dict, str | None, str, int | None]] = []
 
@@ -184,19 +185,13 @@ def test_eda_inspect_live_patch_and_rollback_return_flat_v2_data(
                 "stderr": "",
                 "result": {
                     "patch_id": args["patch_id"],
-                    "rollback_mode": "revert_unsaved",
-                    "rollback_scope": "patch_only",
+                    "rollback_mode": "manual_undo",
+                    "rollback_scope": "manual_undo",
                     "result": {"r": "75 Ohm"},
-                },
-            }
-        if command == "eda.rollback":
-            return {
-                "ok": True,
-                "result": {
-                    "patch_id": args["patch_id"],
-                    "rolled_back": True,
-                    "rollback_mode": "revert_unsaved",
-                    "detail": "Reverted unsaved design changes.",
+                    "save_policy": args["save_policy"],
+                    "source_disk_state": "unchanged",
+                    "target_dirty": True,
+                    "save_result": "not_saved",
                 },
             }
         raise AssertionError(f"unexpected command: {command}")
@@ -230,14 +225,14 @@ def test_eda_inspect_live_patch_and_rollback_return_flat_v2_data(
         RequestEnvelope(
             operation="eda.live_patch",
             target=target,
-            payload={"code": "result = {'r': '75 Ohm'}", "patch_id": "p_1"},
+            payload={"code": "result = {'r': '75 Ohm'}", "patch_id": "p_1", "save_policy": save_policy},
             idempotency_key="idem_patch_1",
         )
     )
     assert patch.ok is True
     assert patch.data["patch_id"] == "p_1"
-    assert patch.data["rollback_mode"] == "revert_unsaved"
-    assert patch.data["rollback_scope"] == "patch_only"
+    assert patch.data["rollback_mode"] == "manual_undo"
+    assert patch.data["rollback_scope"] == "manual_undo"
     assert patch.data["result"] == {"r": "75 Ohm"}
 
     rb = rt.execute(
@@ -248,10 +243,13 @@ def test_eda_inspect_live_patch_and_rollback_return_flat_v2_data(
             idempotency_key="idem_rb_1",
         )
     )
-    assert rb.ok is True
-    assert rb.data["patch_id"] == "p_1"
-    assert rb.data["rolled_back"] is True
-    assert rb.data["rollback_mode"] == "revert_unsaved"
+    assert rb.ok is False
+    assert "retired" in str(rb)
+    assert not any(cmd == "eda.rollback" for cmd, *_ in calls)
+    assert patch.data["save_policy"] == save_policy
+    assert patch.data["source_disk_state"] == "unchanged"
+    assert patch.data["target_dirty"] is True
+    assert patch.data["save_result"] == "not_saved"
     assert all(call_pid == 1001 for _cmd, _args, _slot, _prof, call_pid in calls)
 
 
@@ -514,7 +512,7 @@ def test_same_slot_pid_qualified_sessions_are_probed_and_targeted_independently(
     assert patch_pa.ok is True
     assert patch_pa.data["result"] == {"pid": 2002}
 
-    # 5. eda.rollback routes to PID 1001 by workspace
+    # 5. Retired rollback fails without contacting a live session
     rb_lna = rt.execute(
         RequestEnvelope(
             operation="eda.rollback",
@@ -523,5 +521,5 @@ def test_same_slot_pid_qualified_sessions_are_probed_and_targeted_independently(
             idempotency_key="idem_pid_rb",
         )
     )
-    assert rb_lna.ok is True
-    assert rb_lna.data["detail"] == "reverted on pid 1001"
+    assert rb_lna.ok is False
+    assert rb_lna.error["code"] == "unsupported_operation"

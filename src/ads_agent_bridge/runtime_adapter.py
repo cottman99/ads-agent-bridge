@@ -76,7 +76,10 @@ _PROMPT_HINT = (
     "de.open_workspace + de.open_design + ael.call.de_bring_context_to_top_or_open_new_window, "
     "single-Ctrl+Z live edits, optional same-workspace branch_name), eda.run(mode='background') "
     "for detached in-place circuit/Momentum solves without cloning the workspace, and "
-    "eda.run(mode='copy_solve') only when an isolated sandbox copy is explicitly needed."
+    "eda.run(mode='copy_solve') only when an isolated sandbox copy is explicitly needed. "
+    "In-place programmatic rollback is retired; use native Ctrl+Z in ADS. "
+    "save_policy defaults to user_approval; user_approval and agent_decided do not auto-save "
+    "except new branches. auto_save saves the DE target after successful validation; DDS is unsupported."
 )
 
 
@@ -808,6 +811,7 @@ class AdsAdapter(Adapter):
         args = {
             "code": code,
             "validate_code": payload.get("validate_code"),
+            "save_policy": payload.get("save_policy", "user_approval"),
             "branch_name": payload.get("branch_name"),
             "patch_id": patch_id,
             "workspace": _workspace_from_request(payload, request.target),
@@ -849,6 +853,9 @@ class AdsAdapter(Adapter):
             "validation_result": inner.get("validation_result"),
             "elapsed_ms": inner.get("elapsed_ms"),
         }
+        for key in ("save_policy", "source_disk_state", "target_dirty", "save_result", "save_warning"):
+            if key in inner:
+                data[key] = inner[key]
         if inner.get("rollback_warning"):
             data["rollback_warning"] = inner["rollback_warning"]
         if inner.get("branch_name"):
@@ -1035,47 +1042,10 @@ class AdsAdapter(Adapter):
     def _execute_eda_rollback(
         self, request: RequestEnvelope, context: AdapterContext
     ) -> AdapterResult:
-        payload = request.payload or {}
-        patch_id = str(payload.get("patch_id") or "").strip()
-        if not patch_id:
-            raise ValueError("eda.rollback requires payload.patch_id")
-        selected_slot, selected_pid = self._select_live_session(request.target, payload, "de")
-        if not selected_slot:
-            raise ExecutionError(
-                "session_unavailable",
-                "No live ADS DE session is available for eda.rollback",
-            )
-        resp = bridge_request(
-            "eda.rollback",
-            {
-                "patch_id": patch_id,
-                "admission": context.admission,
-            },
-            selected_slot,
-            "de",
-            timeout=30.0,
-            pid=selected_pid,
-        )
-        if not resp.get("ok"):
-            failure = resp.get("failure") or {}
-            raise ExecutionError(
-                failure.get("code", "execution_failed"),
-                str(resp.get("error") or "ADS eda.rollback failed"),
-                phase=failure.get("phase", "execution"),
-                evidence=failure.get("evidence"),
-            )
-        inner = dict(resp.get("result") or {})
-        return AdapterResult(
-            status="completed",
-            result={
-                "patch_id": inner.get("patch_id") or patch_id,
-                "rolled_back": bool(inner.get("rolled_back")),
-                "rollback_mode": inner.get("rollback_mode", "none"),
-                "detail": str(inner.get("detail") or ""),
-                "fingerprint_restored": inner.get("fingerprint_restored"),
-                "pre_fingerprint": inner.get("pre_fingerprint"),
-                "after_fingerprint": inner.get("after_fingerprint"),
-            },
+        raise ExecutionError(
+            "unsupported_operation",
+            "In-place programmatic rollback has been retired; use native Ctrl+Z in ADS "
+            "or explicit branch_name / copy_solve isolation.",
         )
 
 

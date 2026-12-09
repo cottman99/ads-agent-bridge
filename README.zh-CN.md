@@ -118,7 +118,7 @@ eda-runtime connect --ssh user@ads-host
 eda-runtime serve --mirror-remote-clipboard
 ```
 
-尚未配置 `pipx` 或合适 Python？可直接使用对应版本的 `v0.6.0a1` 一键引导脚本：[Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a1/install.sh) / [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a1/install.ps1)。
+尚未配置 `pipx` 或合适 Python？可直接使用对应版本的 `v0.6.0a1` 一键引导脚本：[Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a2/install.sh) / [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a2/install.ps1)。
 
 ### 接入任意 MCP 客户端
 
