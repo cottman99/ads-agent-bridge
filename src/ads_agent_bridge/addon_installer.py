@@ -86,6 +86,19 @@ def _windows_registry_homes() -> list[Path]:
     return result
 
 
+def _atomic_write_bytes(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "wb") as output_stream:
+            output_stream.write(data)
+        os.replace(temporary, target)
+    finally:
+        if temporary.exists():
+            temporary.unlink(missing_ok=True)
+
+
 def _prune_stale_python_files(directory: Path, expected_names: set[str]) -> list[str]:
     pruned: list[str] = []
     for existing in sorted(directory.glob("*.py")):
@@ -94,11 +107,8 @@ def _prune_stale_python_files(directory: Path, expected_names: set[str]) -> list
             pruned.append(str(existing))
     pycache = directory / "__pycache__"
     if pycache.is_dir():
-        expected_stems = {Path(name).stem for name in expected_names}
         for cached in sorted(pycache.glob("*.pyc")):
-            stem = cached.name.split(".", 1)[0]
-            if stem not in expected_stems:
-                cached.unlink(missing_ok=True)
+            cached.unlink(missing_ok=True)
     return pruned
 
 
@@ -116,20 +126,19 @@ def install_addon(
         if item.name.endswith(".py"):
             expected_addon_files.add(item.name)
             target = addon_dir / item.name
-            with item.open("rb") as input_stream, target.open("wb") as output_stream:
-                shutil.copyfileobj(input_stream, output_stream)
+            _atomic_write_bytes(target, item.read_bytes())
             copied.append(str(target))
     pruned = _prune_stale_python_files(addon_dir, expected_addon_files)
     kernel = addon_dir / "execution_kernel"
     kernel.mkdir(exist_ok=True)
-    (kernel / "__init__.py").write_text(
-        '"""Generated from the installed eda-bridge-runtime package."""\n',
-        encoding="utf-8",
+    _atomic_write_bytes(
+        kernel / "__init__.py",
+        b'"""Generated from the installed eda-bridge-runtime package."""\n',
     )
     runtime_source = files("eda_bridge_runtime")
     for name in VENDORED_KERNEL_FILES:
         target = kernel / name
-        target.write_bytes(runtime_source.joinpath(name).read_bytes())
+        _atomic_write_bytes(target, runtime_source.joinpath(name).read_bytes())
         copied.append(str(target))
     pruned.extend(_prune_stale_python_files(kernel, {"__init__.py", *VENDORED_KERNEL_FILES}))
     entrypoints = {

@@ -33,9 +33,14 @@ try:
     from .execution_kernel.errors import ExecutionError, error_facts
     from .execution_kernel.python_execution import BoundedTextIO, execute_python
 except ImportError:
-    from eda_bridge_runtime.admission import assert_admission
-    from eda_bridge_runtime.errors import ExecutionError, error_facts
-    from eda_bridge_runtime.python_execution import BoundedTextIO, execute_python
+    try:
+        from execution_kernel.admission import assert_admission
+        from execution_kernel.errors import ExecutionError, error_facts
+        from execution_kernel.python_execution import BoundedTextIO, execute_python
+    except ImportError:
+        from eda_bridge_runtime.admission import assert_admission
+        from eda_bridge_runtime.errors import ExecutionError, error_facts
+        from eda_bridge_runtime.python_execution import BoundedTextIO, execute_python
 
 try:
     from .context import (
@@ -112,7 +117,7 @@ def _state_root() -> Path:
 
 
 def _session_path(slot: str, profile: str) -> Path:
-    return _state_root() / "runtime" / f"session-{slot}-{profile}.json"
+    return _state_root() / "runtime" / f"session-{slot}-{profile}-{os.getpid()}.json"
 
 
 def _jsonable(value: Any, depth: int = 0, max_depth: int = 3) -> Any:
@@ -328,12 +333,17 @@ class _Runtime:
             dds = self.namespace.get("dds")
             if self.profile != "dds" or dds is None:
                 raise ExecutionError("session_unavailable", "Select a live DDS session")
-            matches = [item for item in dds.get_dds_files() if _same_path(_dds_path(item), path)]
+            matches = [
+                item
+                for item in dds.get_dds_files()
+                if _same_path(_dds_path(item, self._select_dds_window(item)), path)
+            ]
             if len(matches) != 1:
                 raise ExecutionError(
                     "target_changed", "The exact DDS file is not open in this session"
                 )
-            return self.contexts.capture_dds(matches[0])
+            active_window = self._select_dds_window(matches[0])
+            return self.contexts.capture_dds(matches[0], active_window)
         if command == "dialog_snapshot":
             return self._dialog_snapshot(bool(args.get("include_image")))
         if command == "dialog_action":
@@ -354,9 +364,124 @@ class _Runtime:
             return self._eda_live_rollback(args)
         raise ValueError(f"Unsupported command: {command}")
 
+    def _select_dds_window(self, dds_file: Any) -> Any | None:
+        try:
+            windows = list(getattr(dds_file, "windows", ()) or ())
+        except Exception:
+            return None
+        if not windows:
+            return None
+        if len(windows) == 1:
+            return windows[0]
+        active_qt = None
+        with contextlib.suppress(Exception):
+            app = QtWidgets.QApplication.instance()
+            active_qt = app.activeWindow() if app is not None else None
+        if active_qt is not None:
+            active_title = ""
+            with contextlib.suppress(Exception):
+                active_title = str(active_qt.windowTitle() or "")
+            for win in windows:
+                with contextlib.suppress(Exception):
+                    if getattr(win, "qwidget", None) is active_qt:
+                        return win
+                for title_candidate in (
+                    getattr(win, "title", None),
+                    getattr(getattr(win, "_impl", None), "title", None),
+                ):
+                    if active_title and title_candidate == active_title:
+                        return win
+        return windows[0]
+
+    def _design_from_window(self, window: Any) -> Any | None:
+        if window is None:
+            return None
+        de_app = self.namespace.get("de_app")
+        getter = (
+            getattr(de_app, "get_design_in_uu_from_window", None) if de_app is not None else None
+        )
+        if callable(getter):
+            with contextlib.suppress(Exception):
+                return getter(window)
+            return None
+        contexts = getattr(self, "contexts", None)
+        resolver = (
+            getattr(contexts, "resolve_window_design", None) if contexts is not None else None
+        )
+        if callable(resolver):
+            with contextlib.suppress(Exception):
+                design = resolver(window)
+                if design is not None:
+                    return design
+        return getattr(window, "design", None)
+
+    def _is_main_window(self, window: Any) -> bool:
+        if window is None:
+            return False
+        de_app = self.namespace.get("de_app")
+        window_types = getattr(de_app, "WindowType", None) if de_app is not None else None
+        main_type = getattr(window_types, "MAIN_WINDOW", None) if window_types is not None else None
+        if main_type is None:
+            return False
+        with contextlib.suppress(Exception):
+            return getattr(window, "window_type", None) == main_type
+        return False
+
+    def _resolve_active_design_window(self) -> tuple[Any | None, Any | None]:
+        de_app = self.namespace.get("de_app")
+        if de_app is None:
+            return None, None
+        current_fn = getattr(de_app, "current_window", None)
+        window = None
+        if callable(current_fn):
+            with contextlib.suppress(Exception):
+                window = current_fn()
+        if window is not None:
+            design = self._design_from_window(window)
+            if design is not None:
+                contexts = getattr(self, "contexts", None)
+                remember = getattr(contexts, "remember_design_window", None) if contexts else None
+                if callable(remember):
+                    with contextlib.suppress(Exception):
+                        remember(window, design)
+                return design, window
+
+        # Fallback when current_window() is MAIN_WINDOW (or lost focus): try last-focused design window.
+        contexts = getattr(self, "contexts", None)
+        last_fn = getattr(contexts, "last_design_window", None) if contexts is not None else None
+        if callable(last_fn):
+            last_win = last_fn()
+            if last_win is not None:
+                valid = True
+                is_valid = getattr(last_win, "is_valid", None)
+                if callable(is_valid):
+                    with contextlib.suppress(Exception):
+                        valid = bool(is_valid())
+                if valid:
+                    design = self._design_from_window(last_win)
+                    if design is not None:
+                        return design, last_win
+
+        if self._is_main_window(window):
+            find_by_type = getattr(de_app, "find_windows_by_type", None)
+            window_types = getattr(de_app, "WindowType", None)
+            if callable(find_by_type) and window_types is not None:
+                open_design_wins: list[tuple[Any, Any]] = []
+                for attr in ("LAYOUT_WINDOW", "SCHEMATIC_WINDOW", "SYMBOL_WINDOW"):
+                    wt = getattr(window_types, attr, None)
+                    if wt is None:
+                        continue
+                    with contextlib.suppress(Exception):
+                        for cand_win in find_by_type(wt) or ():
+                            cand_design = self._design_from_window(cand_win)
+                            if cand_design is not None:
+                                open_design_wins.append((cand_design, cand_win))
+                if len(open_design_wins) == 1:
+                    return open_design_wins[0]
+        return None, window
+
     def _active_design_info(self) -> tuple[Any | None, str | None, str | None]:
         de = self.namespace.get("de")
-        de_app = self.namespace.get("de_app")
         workspace = None
         if de is not None:
             try:
@@ -364,15 +489,8 @@ class _Runtime:
                     workspace = str(Path(de.active_workspace().path).resolve())
             except Exception:
                 workspace = None
-        design = None
+        design, _window = self._resolve_active_design_window()
         cellview = None
-        if de_app is not None:
-            try:
-                window = de_app.current_window()
-                if window is not None:
-                    design = de_app.get_design_in_uu_from_window(window)
-            except Exception:
-                design = None
         if design is not None:
             cellview = ":".join(
                 str(getattr(design, name, "") or "")
@@ -389,16 +507,15 @@ class _Runtime:
         de_app = self.namespace.get("de_app")
         if de_app is not None:
             find_by_type = getattr(de_app, "find_windows_by_type", None)
-            design_from_win = getattr(de_app, "get_design_in_uu_from_window", None)
             window_types = getattr(de_app, "WindowType", None)
-            if callable(find_by_type) and callable(design_from_win) and window_types is not None:
+            if callable(find_by_type) and window_types is not None:
                 for attr in ("LAYOUT_WINDOW", "SCHEMATIC_WINDOW", "SYMBOL_WINDOW"):
                     wt = getattr(window_types, attr, None)
                     if wt is None:
                         continue
                     try:
                         for win in find_by_type(wt) or ():
-                            d = design_from_win(win)
+                            d = self._design_from_window(win)
                             if d is not None:
                                 cv = ":".join(
                                     str(getattr(d, k, "") or "")
@@ -741,8 +858,7 @@ class _Runtime:
             return []
         find_by_type = getattr(de_app, "find_windows_by_type", None)
         window_types = getattr(de_app, "WindowType", None)
-        design_from_window = getattr(de_app, "get_design_in_uu_from_window", None)
-        if not callable(find_by_type) or window_types is None or not callable(design_from_window):
+        if not callable(find_by_type) or window_types is None:
             return []
         matches: list[tuple[Any, Any]] = []
         for attr in ("LAYOUT_WINDOW", "SCHEMATIC_WINDOW", "SYMBOL_WINDOW"):
@@ -751,7 +867,7 @@ class _Runtime:
                 continue
             with contextlib.suppress(Exception):
                 for win in find_by_type(wt) or ():
-                    cand = design_from_window(win)
+                    cand = self._design_from_window(win)
                     if cand is None:
                         continue
                     c_lib = str(getattr(cand, "lib_name", "") or "")
@@ -1033,8 +1149,7 @@ class _Runtime:
         if de_app is None:
             raise RuntimeError("ADS DE application API is required")
         current_window = getattr(de_app, "current_window", None)
-        design_from_window = getattr(de_app, "get_design_in_uu_from_window", None)
-        if not callable(current_window) or not callable(design_from_window):
+        if not callable(current_window):
             raise RuntimeError("ADS current-design window APIs are unavailable")
 
         def _cv_name(d: Any) -> str:
@@ -1053,16 +1168,12 @@ class _Runtime:
                     continue
                 with contextlib.suppress(Exception):
                     for win in find_by_type(wt) or ():
-                        cand = design_from_window(win)
+                        cand = self._design_from_window(win)
                         if cand is not None and _cv_name(cand) == expected_design:
                             return cand
             return None
 
-        window = current_window()
-        try:
-            design = design_from_window(window) if window is not None else None
-        except Exception:
-            design = None
+        design, _window = self._resolve_active_design_window()
         if (design is None or _cv_name(design) != expected_design) and activate:
             matched = _find_in_open_windows()
             if matched is not None:
@@ -1079,7 +1190,7 @@ class _Runtime:
                 else:
                     window = current_window()
                     with contextlib.suppress(Exception):
-                        design = design_from_window(window) if window is not None else None
+                        design = self._design_from_window(window) if window is not None else None
         if design is None:
             raise RuntimeError("Activate one ADS design window before a live design operation")
 
@@ -1095,16 +1206,9 @@ class _Runtime:
             raise RuntimeError("context_capture_active_design requires the ADS DE profile")
         de_app = self.namespace.get("de_app")
         current_window = getattr(de_app, "current_window", None) if de_app is not None else None
-        design_from_window = (
-            getattr(de_app, "get_design_in_uu_from_window", None) if de_app is not None else None
-        )
-        if not callable(current_window) or not callable(design_from_window):
+        if not callable(current_window):
             raise RuntimeError("ADS current-design window APIs are unavailable")
-        window = current_window()
-        try:
-            design = design_from_window(window) if window is not None else None
-        except Exception:
-            design = None
+        design, window = self._resolve_active_design_window()
         if design is None:
             raise RuntimeError("Activate one ADS design window before capturing Context")
         return self.contexts.capture_design(design, window, "agent-active-design")
@@ -1226,7 +1330,7 @@ class _Runtime:
             result["open_files"] = [
                 {
                     "name": _bounded_text(getattr(item, "name", ""), 300),
-                    "path": _bounded_text(getattr(item, "path", ""), 1024),
+                    "path": _bounded_text(_dds_path(item, self._select_dds_window(item)), 1024),
                 }
                 for item in files[:20]
             ]
@@ -1824,7 +1928,7 @@ def _bounded_text(value: Any, limit: int) -> str:
 
 
 def _same_path(left: str | Path | None, right: str | Path | None) -> bool:
-    if left is None or right is None:
+    if not left or not right:
         return False
     left_path = Path(left).expanduser().resolve()
     right_path = Path(right).expanduser().resolve()
@@ -1901,6 +2005,7 @@ class BridgeServer:
     def _handle(self, conn: socket.socket) -> None:
         with conn:
             try:
+                conn.settimeout(5.0)
                 raw = b""
                 while len(raw) <= MAX_REQUEST_BYTES:
                     chunk = conn.recv(65536)

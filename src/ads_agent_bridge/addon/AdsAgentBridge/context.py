@@ -51,6 +51,14 @@ _VERSION_YEAR_UPDATE_RE = re.compile(
     re.IGNORECASE,
 )
 _DOTTED_VERSION_RE = re.compile(r"\b(20\d{2}\.\d+(?:\.\d+)*)\b")
+_UNSAVED_DDS_NAME_RE = re.compile(r"^untitled(?:\s*\d+)?(?:\.dds)?$", re.IGNORECASE)
+
+FP_MAX_INSTANCES = 250
+FP_MAX_PARAMS_PER_INSTANCE = 16
+FP_MAX_TOTAL_PARAMS = 1500
+FP_MAX_SHAPES = 500
+FP_MAX_NETS = 500
+FP_MAX_PINS = 200
 
 
 def _utc_now_z() -> str:
@@ -261,9 +269,175 @@ def _bounded_collection(
     return limited, total, total > limit, True
 
 
-def _extract_bbox_uu(value: Any) -> list[float] | None:
+def _format_lcv_name(lcv: Any) -> str:
+    if lcv is None:
+        return ""
+    if isinstance(lcv, str):
+        return _bounded_text(lcv, 160)
+    design_name = _safe_attr(lcv, "design_name")
+    if isinstance(design_name, str) and design_name.strip():
+        return _bounded_text(design_name.strip(), 160)
+    lib = _safe_attr(lcv, "library_name") or _safe_attr(lcv, "lib_name")
+    cell = _safe_attr(lcv, "cell_name")
+    view = _safe_attr(lcv, "view_name")
+    parts = [str(p).strip() for p in (lib, cell, view) if isinstance(p, str) and p.strip()]
+    if parts:
+        return _bounded_text(":".join(parts), 160)
+    return _bounded_text(lcv, 160)
+
+
+class _LayerResolver:
+    """Resolve ADS ``LayerId`` objects to ``layer:purpose`` names with per-capture caching."""
+
+    def __init__(self, design: Any = None) -> None:
+        self._design = design
+        self._cache: dict[tuple[int | None, int | None], str | None] = {}
+        self._lpp_db: Any = None
+        self._lpp_db_loaded = False
+        self._tech: Any = None
+        self._tech_loaded = False
+
+    def _get_lpp_db(self) -> Any:
+        if self._lpp_db_loaded:
+            return self._lpp_db
+        self._lpp_db_loaded = True
+        if self._design is None:
+            return None
+        direct = _safe_attr(self._design, "lpp_db")
+        if direct is not None:
+            self._lpp_db = direct
+            return self._lpp_db
+        library = _safe_attr(self._design, "library")
+        if library is None:
+            return None
+        lib_lpp = _safe_attr(library, "lpp_db")
+        if lib_lpp is not None:
+            self._lpp_db = lib_lpp
+            return self._lpp_db
+        lpp_cls = None
+        with suppress(Exception):
+            from keysight.ads.de.experimental._lpp import LppDb
+
+            lpp_cls = LppDb
+        if lpp_cls is None:
+            with suppress(Exception):
+                from keysight.ads.de import experimental as _de_exp
+
+                lpp_cls = getattr(_de_exp, "LppDb", None)
+        if callable(lpp_cls):
+            with suppress(Exception):
+                self._lpp_db = lpp_cls(library)
+        return self._lpp_db
+
+    def _get_tech(self) -> Any:
+        if self._tech_loaded:
+            return self._tech
+        self._tech_loaded = True
+        if self._design is None:
+            return None
+        library = _safe_attr(self._design, "library")
+        if library is not None:
+            self._tech = _safe_attr(library, "tech")
+        return self._tech
+
+    def resolve(self, layer_id: Any) -> str | None:
+        if layer_id is None:
+            return None
+        if isinstance(layer_id, str):
+            text = layer_id.strip()
+            return _bounded_text(text, 120) if text else None
+        for attr in ("layer_purpose", "layer_name", "name"):
+            found = _safe_attr(layer_id, attr)
+            if isinstance(found, str) and found.strip():
+                return _bounded_text(found.strip(), 120)
+
+        raw_layer = _safe_attr(layer_id, "layer")
+        if raw_layer is None:
+            raw_layer = _safe_attr(layer_id, "layer_number")
+        raw_purpose = _safe_attr(layer_id, "purpose")
+        if raw_purpose is None:
+            raw_purpose = _safe_attr(layer_id, "purpose_number")
+        layer_num = (
+            raw_layer if isinstance(raw_layer, int) and not isinstance(raw_layer, bool) else None
+        )
+        purpose_num = (
+            raw_purpose
+            if isinstance(raw_purpose, int) and not isinstance(raw_purpose, bool)
+            else None
+        )
+        cache_key = (layer_num, purpose_num)
+        if layer_num is not None and cache_key in self._cache:
+            return self._cache[cache_key]
+
+        resolved: str | None = None
+        lpp_db = self._get_lpp_db()
+        if lpp_db is not None:
+            finder = getattr(lpp_db, "find_item_by_layer_id", None)
+            if callable(finder):
+                with suppress(Exception):
+                    item = finder(layer_id)
+                    if item is not None:
+                        lp = _safe_attr(item, "layer_purpose")
+                        if isinstance(lp, str) and lp.strip():
+                            resolved = _bounded_text(lp.strip(), 120)
+                        else:
+                            ln = _safe_attr(item, "layer_name")
+                            pn = _safe_attr(item, "purpose_name")
+                            if isinstance(ln, str) and ln.strip():
+                                resolved = _bounded_text(
+                                    f"{ln.strip()}:{pn.strip()}"
+                                    if isinstance(pn, str) and pn.strip()
+                                    else ln.strip(),
+                                    120,
+                                )
+
+        if resolved is None and layer_num is not None:
+            tech = self._get_tech()
+            if tech is not None:
+                ln_text = ""
+                pn_text = ""
+                find_layer = getattr(tech, "find_layer", None)
+                if callable(find_layer):
+                    with suppress(Exception):
+                        layer_obj = find_layer(layer_num)
+                        if layer_obj is not None:
+                            ln_val = _safe_attr(layer_obj, "name")
+                            if isinstance(ln_val, str) and ln_val.strip():
+                                ln_text = ln_val.strip()
+                if purpose_num is not None:
+                    find_purpose = getattr(tech, "find_purpose", None)
+                    if callable(find_purpose):
+                        with suppress(Exception):
+                            purpose_obj = find_purpose(purpose_num)
+                            if purpose_obj is not None:
+                                pn_val = _safe_attr(purpose_obj, "name")
+                                if isinstance(pn_val, str) and pn_val.strip():
+                                    pn_text = pn_val.strip()
+                if ln_text:
+                    resolved = _bounded_text(f"{ln_text}:{pn_text}" if pn_text else ln_text, 120)
+
+        if resolved is None and layer_num is not None:
+            resolved = f"{layer_num}:{purpose_num}" if purpose_num is not None else str(layer_num)
+
+        if layer_num is not None:
+            self._cache[cache_key] = resolved
+        if resolved is not None:
+            return resolved
+        text = _bounded_text(layer_id, 120)
+        return text or None
+
+
+def _extract_bbox_uu(value: Any, *, _depth: int = 0) -> list[float] | None:
     bbox = _safe_attr(value, "bbox")
     if bbox is None:
+        bbox = _safe_attr(value, "get_pinfig_bbox")
+    if bbox is None:
+        bbox = _safe_attr(value, "get_pinfig_bbox_with_artifact")
+    if bbox is None:
+        if _depth == 0:
+            master = _safe_attr(value, "master_object")
+            if master is not None and master is not value:
+                return _extract_bbox_uu(master, _depth=1)
         return None
     try:
         ll = getattr(bbox, "lower_left", None)
@@ -276,28 +450,53 @@ def _extract_bbox_uu(value: Any) -> list[float] | None:
         y2 = _safe_attr(bbox, "y2")
         if None not in (x1, y1, x2, y2):
             return [float(x1), float(y1), float(x2), float(y2)]
+        left = _safe_attr(bbox, "left")
+        bottom = _safe_attr(bbox, "bottom")
+        right = _safe_attr(bbox, "right")
+        top = _safe_attr(bbox, "top")
+        if None not in (left, bottom, right, top):
+            f_left, f_right = float(left), float(right)
+            f_bottom, f_top = float(bottom), float(top)
+            return [
+                min(f_left, f_right),
+                min(f_bottom, f_top),
+                max(f_left, f_right),
+                max(f_bottom, f_top),
+            ]
     except Exception:
         return None
     return None
 
 
-def _extract_layer_name(value: Any) -> str | None:
+def _extract_layer_name(
+    value: Any, layer_resolver: _LayerResolver | None = None, *, _depth: int = 0
+) -> str | None:
+    resolver = layer_resolver if layer_resolver is not None else _LayerResolver(None)
     layer_id = _safe_attr(value, "layer_id")
-    if layer_id is not None:
-        for attr in ("layer_name", "name"):
-            found = _safe_attr(layer_id, attr)
-            if found not in (None, ""):
-                return _bounded_text(found, 120)
+    if layer_id is None:
+        layer_id = _safe_attr(value, "snap_layer_id")
+    if layer_id is None:
+        layer_id = _safe_attr(value, "get_snap_layer_id")
+    resolved_from_id = resolver.resolve(layer_id) if layer_id is not None else None
+    if resolved_from_id and not re.fullmatch(r"-?\d+(?::-?\d+)?", resolved_from_id):
+        return resolved_from_id
     for attr in ("layer_name", "layer"):
         found = _safe_attr(value, attr)
-        if found not in (None, ""):
-            return _bounded_text(found, 120)
-    if layer_id is not None:
-        return _bounded_text(layer_id, 120)
+        if isinstance(found, str) and found.strip():
+            return _bounded_text(found.strip(), 120)
+    if resolved_from_id:
+        return resolved_from_id
+    raw_layer = _safe_attr(value, "layer")
+    if raw_layer not in (None, "") and not isinstance(raw_layer, bool):
+        return _bounded_text(raw_layer, 120)
+    if _depth == 0:
+        master = _safe_attr(value, "master_object")
+        if master is not None and master is not value:
+            return _extract_layer_name(master, resolver, _depth=1)
     return None
 
 
-def _extract_net_name(value: Any) -> str | None:
+def _extract_net_name(value: Any, *, _depth: int = 0) -> str | None:
     net = _safe_attr(value, "net")
     if net is not None:
         net_name = _safe_attr(net, "name")
@@ -306,22 +505,74 @@ def _extract_net_name(value: Any) -> str | None:
     found = _safe_attr(value, "net_name")
     if found not in (None, ""):
         return _bounded_text(found, 160)
+    if _depth == 0:
+        master = _safe_attr(value, "master_object")
+        if master is not None and master is not value:
+            return _extract_net_name(master, _depth=1)
     return None
 
 
-def _selection_item(value: Any, index: int = 0) -> dict[str, Any]:
+def _selection_item(
+    value: Any, index: int = 0, *, layer_resolver: _LayerResolver | None = None
+) -> dict[str, Any]:
+    type_name = type(value).__name__
+    inst_pin_id = _bounded_text(_safe_attr(value, "inst_pin_id"), 160).strip()
+    is_inst_pin = type_name == "InstPin" or (
+        bool(inst_pin_id) and _safe_attr(value, "instance") is not None
+    )
+    if is_inst_pin:
+        inst = _safe_attr(value, "instance")
+        inst_name = _bounded_text(_safe_attr(inst, "name"), 120).strip() if inst is not None else ""
+        comp = _format_lcv_name(_safe_attr(inst, "master_lcv_name")) if inst is not None else ""
+        pin_name = inst_pin_id or inst_name or f"instpin_{index + 1}"
+        item: dict[str, Any] = {"name": pin_name, "kind": "instpin"}
+        if inst_name:
+            item["instance"] = inst_name
+        if comp:
+            item["component"] = comp
+        layer = _extract_layer_name(value, layer_resolver)
+        if layer:
+            item["layer"] = layer
+        net = _extract_net_name(value)
+        if net:
+            item["net"] = net
+        bbox = _extract_bbox_uu(value)
+        if bbox is not None:
+            item["bbox_uu"] = bbox
+        return item
+
+    term_name = _bounded_text(_safe_attr(value, "term_name"), 160).strip()
+    text_val = (
+        _bounded_text(_safe_attr(value, "text_string"), 160).strip()
+        or _bounded_text(_safe_attr(value, "string"), 160).strip()
+        or _bounded_text(_safe_attr(value, "text"), 160).strip()
+    )
+    uid = _safe_attr(value, "uid")
+    uid_label = (
+        f"{type_name.lower()}_{uid}"
+        if uid is not None and not isinstance(uid, bool) and str(uid).strip()
+        else ""
+    )
     raw_name = (
         _safe_attr(value, "name")
+        or term_name
         or _safe_attr(value, "title")
         or _safe_attr(value, "expression")
-        or _safe_attr(value, "text")
+        or text_val
         or _safe_attr(value, "unique_id")
+        or uid_label
         or _safe_attr(value, "id")
-        or f"obj_{index + 1}"
     )
-    name = _bounded_text(raw_name, 160)
-    component = _bounded_text(_safe_attr(value, "master_lcv_name"), 160)
-    type_name = type(value).__name__
+    if not raw_name:
+        master = _safe_attr(value, "master_object")
+        if master is not None and master is not value:
+            raw_name = (
+                _safe_attr(master, "name")
+                or _safe_attr(master, "text_string")
+                or _safe_attr(master, "unique_id")
+            )
+    name = _bounded_text(raw_name or f"obj_{index + 1}", 160)
+    component = _format_lcv_name(_safe_attr(value, "master_lcv_name"))
     if component or "instance" in type_name.lower():
         kind = "instance"
     elif type_name == "SimpleNamespace":
@@ -329,10 +580,14 @@ def _selection_item(value: Any, index: int = 0) -> dict[str, Any]:
     else:
         kind = type_name.lower()
 
-    item: dict[str, Any] = {"name": name, "kind": kind}
+    item = {"name": name, "kind": kind}
     if component:
         item["component"] = component
-    layer = _extract_layer_name(value)
+    if term_name:
+        item["term"] = term_name
+    if uid is not None and not isinstance(uid, bool) and str(uid).strip():
+        item["uid"] = uid
+    layer = _extract_layer_name(value, layer_resolver)
     if layer:
         item["layer"] = layer
     net = _extract_net_name(value)
@@ -360,9 +615,13 @@ def _union_bbox(items: list[dict[str, Any]]) -> list[float] | None:
     ]
 
 
-def _selection_summary(values: Any) -> dict[str, Any]:
+def _selection_summary(values: Any, *, design: Any = None) -> dict[str, Any]:
     limited, count, truncated, count_is_exact = _bounded_collection(values)
-    items = [_selection_item(item, index=idx) for idx, item in enumerate(limited)]
+    resolver = _LayerResolver(design) if design is not None else None
+    items = [
+        _selection_item(item, index=idx, layer_resolver=resolver)
+        for idx, item in enumerate(limited)
+    ]
     return {
         "count": count,
         "count_is_exact": count_is_exact,
@@ -416,69 +675,178 @@ def format_context_label_and_markdown(
     return label, markdown
 
 
+def _iter_selected_objects(design: Any) -> Any:
+    if hasattr(design, "_impl"):
+        with suppress(Exception):
+            from keysight.ads.de.db_uu import SelectedObjectIter
+
+            return SelectedObjectIter(design)
+    return _safe_attr(design, "selected_objects", ())
+
+
+def _iter_design_instances(design: Any) -> Any:
+    if hasattr(design, "_impl"):
+        with suppress(Exception):
+            from keysight.ads.de.db_uu import InstanceIter
+
+            return InstanceIter(design)
+    instances = _safe_attr(design, "instances")
+    if instances is None:
+        return ()
+    return instances.values() if hasattr(instances, "values") else instances
+
+
+def _iter_design_shapes(design: Any) -> Any:
+    shapes = _safe_attr(design, "shapes")
+    return () if shapes is None else shapes
+
+
+def _iter_design_nets(design: Any) -> Any:
+    net_iter = getattr(design, "get_net_iter", None)
+    if callable(net_iter):
+        with suppress(Exception):
+            return net_iter()
+    if hasattr(design, "_impl"):
+        with suppress(Exception):
+            from keysight.ads.de.db_uu import NetIter
+
+            return NetIter(design)
+    nets = _safe_attr(design, "nets")
+    if nets is None:
+        return ()
+    return nets.values() if hasattr(nets, "values") else nets
+
+
+def _iter_design_pins(design: Any) -> Any:
+    pin_iter = getattr(design, "get_pin_iter", None)
+    if callable(pin_iter):
+        with suppress(Exception):
+            return pin_iter()
+    if hasattr(design, "_impl"):
+        with suppress(Exception):
+            from keysight.ads.de.db_uu import PinIter
+
+            return PinIter(design)
+    pins = _safe_attr(design, "pins")
+    if pins is None:
+        return ()
+    return pins.values() if hasattr(pins, "values") else pins
+
+
 def compute_cellview_fingerprint(design: Any) -> str:
-    """Compute a deterministic content SHA-256 fingerprint for a live ADS design."""
+    """Compute a deterministic bounded SHA-256 fingerprint for a live ADS design."""
     identity, _ = _design_identity(design)
+    resolver = _LayerResolver(design)
+    truncated: dict[str, bool] = {
+        "instances": False,
+        "params": False,
+        "shapes": False,
+        "nets": False,
+        "pins": False,
+    }
+
     inst_records = []
+    total_params = 0
     try:
-        instances = _safe_attr(design, "instances")
-        if instances is not None:
-            values = instances.values() if hasattr(instances, "values") else instances
-            for inst in islice(iter(values), 500):
-                params = {}
+        inst_iter = iter(_iter_design_instances(design))
+        for idx, inst in enumerate(islice(inst_iter, FP_MAX_INSTANCES + 1)):
+            if idx >= FP_MAX_INSTANCES:
+                truncated["instances"] = True
+                break
+            params: dict[str, str] = {}
+            if total_params < FP_MAX_TOTAL_PARAMS:
                 try:
                     raw_params = getattr(inst, "parameters", None)
                     if raw_params is not None:
                         pitems = raw_params.items() if hasattr(raw_params, "items") else []
-                        for k, v in islice(iter(pitems), 40):
+                        remaining = min(
+                            FP_MAX_PARAMS_PER_INSTANCE, FP_MAX_TOTAL_PARAMS - total_params
+                        )
+                        for p_idx, (k, v) in enumerate(islice(iter(pitems), remaining + 1)):
+                            if p_idx >= remaining:
+                                truncated["params"] = True
+                                break
                             params[str(k)] = _bounded_text(_safe_attr(v, "value"), 120)
+                            total_params += 1
                 except Exception:
                     pass
-                inst_records.append(
-                    {
-                        "name": _bounded_text(_safe_attr(inst, "name"), 120),
-                        "master": _bounded_text(_safe_attr(inst, "master_lcv_name"), 160),
-                        "bbox": _extract_bbox_uu(inst),
-                        "params": params,
-                    }
-                )
+            else:
+                truncated["params"] = True
+            inst_records.append(
+                {
+                    "name": _bounded_text(_safe_attr(inst, "name"), 120),
+                    "master": _format_lcv_name(_safe_attr(inst, "master_lcv_name")),
+                    "bbox": _extract_bbox_uu(inst),
+                    "params": params,
+                }
+            )
     except Exception:
         pass
     inst_records.sort(key=lambda r: (r["name"], r["master"]))
 
     shape_records = []
     try:
-        shapes = _safe_attr(design, "shapes")
-        if shapes is not None:
-            for shape in islice(iter(shapes), 1000):
-                shape_records.append(
-                    {
-                        "type": type(shape).__name__,
-                        "layer": _extract_layer_name(shape),
-                        "net": _extract_net_name(shape),
-                        "bbox": _extract_bbox_uu(shape),
-                    }
-                )
+        shape_iter = iter(_iter_design_shapes(design))
+        for idx, shape in enumerate(islice(shape_iter, FP_MAX_SHAPES + 1)):
+            if idx >= FP_MAX_SHAPES:
+                truncated["shapes"] = True
+                break
+            rec: dict[str, Any] = {
+                "type": type(shape).__name__,
+                "layer": _extract_layer_name(shape, resolver),
+                "net": _extract_net_name(shape),
+                "bbox": _extract_bbox_uu(shape),
+            }
+            text_val = _safe_attr(shape, "text_string")
+            if isinstance(text_val, str) and text_val:
+                rec["text"] = _bounded_text(text_val, 120)
+            shape_records.append(rec)
     except Exception:
         pass
-    shape_records.sort(key=lambda r: (str(r["type"]), str(r["layer"]), str(r["bbox"])))
+    shape_records.sort(
+        key=lambda r: (str(r["type"]), str(r["layer"]), str(r["bbox"]), str(r.get("text") or ""))
+    )
 
     net_names = []
     try:
-        nets = _safe_attr(design, "nets")
-        if nets is not None:
-            values = nets.values() if hasattr(nets, "values") else nets
-            for net in islice(iter(values), 500):
-                net_names.append(_bounded_text(_safe_attr(net, "name"), 120))
+        net_iter = iter(_iter_design_nets(design))
+        for idx, net in enumerate(islice(net_iter, FP_MAX_NETS + 1)):
+            if idx >= FP_MAX_NETS:
+                truncated["nets"] = True
+                break
+            net_names.append(_bounded_text(_safe_attr(net, "name"), 120))
     except Exception:
         pass
     net_names.sort()
 
+    pin_records = []
+    try:
+        pin_iter = iter(_iter_design_pins(design))
+        for idx, pin in enumerate(islice(pin_iter, FP_MAX_PINS + 1)):
+            if idx >= FP_MAX_PINS:
+                truncated["pins"] = True
+                break
+            pin_records.append(
+                {
+                    "name": _bounded_text(_safe_attr(pin, "name"), 120),
+                    "term": _bounded_text(_safe_attr(pin, "term_name"), 120),
+                    "net": _extract_net_name(pin),
+                    "layer": _extract_layer_name(pin, resolver),
+                    "bbox": _extract_bbox_uu(pin),
+                }
+            )
+    except Exception:
+        pass
+    pin_records.sort(key=lambda r: (r["name"], r["term"], str(r["bbox"])))
+
     material = {
         "identity": identity,
+        "design_bbox": _extract_bbox_uu(design),
         "instances": inst_records,
         "shapes": shape_records,
         "nets": net_names,
+        "pins": pin_records,
+        "truncated": truncated,
     }
     encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return "sha256:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -530,6 +898,31 @@ def _editor_from_view(view_name: str) -> str:
     if "symbol" in lower:
         return "symbol"
     return "schematic"
+
+
+def _editor_from_design(design: Any, view_name: str = "") -> str:
+    if _safe_attr(design, "is_layout") is True:
+        return "layout"
+    if _safe_attr(design, "is_symbol") is True:
+        return "symbol"
+    if _safe_attr(design, "is_schematic") is True:
+        return "schematic"
+    return _editor_from_view(view_name)
+
+
+def _design_is_read_only(design: Any) -> bool | None:
+    direct = _safe_attr(design, "is_read_only")
+    if isinstance(direct, bool):
+        return direct
+    library = _safe_attr(design, "library")
+    if library is not None:
+        lib_ro = _safe_attr(library, "is_read_only")
+        if isinstance(lib_ro, bool):
+            return lib_ro
+    mode = _safe_attr(design, "mode")
+    if mode is not None and "READ_ONLY" in _enum_name(mode).upper():
+        return True
+    return None
 
 
 def _workspace_item_record(item: Any) -> dict[str, Any]:
@@ -591,19 +984,104 @@ def _workspace_item_record(item: Any) -> dict[str, Any]:
     return record
 
 
-def _dds_path(dds_file: Any) -> str:
+def _is_unsaved_dds_name(name: str) -> bool:
+    clean = (name or "").strip()
+    return not clean or _UNSAVED_DDS_NAME_RE.fullmatch(clean) is not None
+
+
+def _dds_window_title_path(window: Any) -> str:
+    if window is None:
+        return ""
+    candidates = [
+        _safe_attr(window, "title"),
+        _safe_attr(getattr(window, "_impl", None), "title"),
+    ]
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        text = raw.strip()
+        if not text:
+            continue
+        # Handle titles like "C:/wrk/report.dds" or "C:/wrk/report.dds - Data Display"
+        head = text.split(" - ", 1)[0].strip().strip('"')
+        with suppress(OSError, ValueError):
+            p = Path(head)
+            if p.is_absolute() and p.suffix.lower() == ".dds":
+                return str(p)
+    return ""
+
+
+def _dds_path(dds_file: Any, window: Any = None) -> str:
+    for attr in ("full_name", "path", "file_path", "file_name"):
+        explicit = _safe_attr(dds_file, attr)
+        if isinstance(explicit, str | Path):
+            text = str(explicit).strip()
+            if not text:
+                continue
+            with suppress(OSError, ValueError):
+                candidate = Path(text)
+                if candidate.is_absolute() and (
+                    candidate.suffix.lower() == ".dds" or candidate.is_file()
+                ):
+                    return str(candidate)
+
+    name = _bounded_text(_safe_attr(dds_file, "name"), 1024).strip()
+    if name:
+        with suppress(OSError, ValueError):
+            name_path = Path(name)
+            if name_path.is_absolute():
+                if name_path.suffix.lower() == ".dds":
+                    return str(name_path)
+                with_ext = name_path.with_suffix(".dds")
+                if with_ext.is_file():
+                    return str(with_ext)
+                return str(name_path)
+
+    win_path = _dds_window_title_path(window)
+    if win_path:
+        return win_path
+    if window is None:
+        windows = _safe_attr(dds_file, "windows")
+        if isinstance(windows, list | tuple):
+            for win in windows:
+                win_path = _dds_window_title_path(win)
+                if win_path:
+                    return win_path
+
+    if _is_unsaved_dds_name(name):
+        return ""
+
+    file_name = name if name.lower().endswith(".dds") else f"{name}.dds"
     data_path = _safe_attr(dds_file, "data_path")
-    name = _bounded_text(_safe_attr(dds_file, "name"))
     if data_path:
-        try:
-            path = Path(str(data_path))
-            if path.suffix.lower() == ".dds":
-                return str(path)
-            file_name = name if name.lower().endswith(".dds") else name + ".dds"
-            return str(path.parent / file_name) if file_name else str(path)
-        except Exception:
-            return _bounded_text(data_path, 1024)
-    return name
+        with suppress(OSError, ValueError):
+            dp = Path(str(data_path))
+            if dp.suffix.lower() == ".dds":
+                return str(dp)
+
+    with suppress(Exception):
+        from keysight.ads import dds as _dds_mod
+
+        dds_dir_fn = getattr(_dds_mod, "get_dds_path", None) or getattr(_dds_mod, "dds_path", None)
+        if callable(dds_dir_fn):
+            dds_dir = str(dds_dir_fn() or "").strip()
+            if dds_dir:
+                dp_root = Path(dds_dir)
+                if dp_root.is_absolute():
+                    candidate = dp_root / file_name
+                    if candidate.is_file():
+                        return str(candidate)
+
+    if data_path:
+        with suppress(OSError, ValueError):
+            dp = Path(str(data_path))
+            if dp.is_absolute():
+                for base in (dp, dp.parent):
+                    candidate = base / file_name
+                    if candidate.is_file():
+                        return str(candidate)
+
+    return ""
 
 
 def _dds_page(window: Any) -> str:
@@ -785,6 +1263,62 @@ class ContextRegistry:
         self._records: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._lock = threading.RLock()
         self._ui_status: dict[str, Any] = {"state": "not-configured", "profile": self.profile}
+        self._window_designs: list[tuple[Any, Any]] = []
+        self._last_design_win: Any = None
+
+    def remember_design_window(self, window: Any, design: Any) -> None:
+        if window is None or design is None:
+            return
+        with self._lock:
+            updated: list[tuple[Any, Any]] = []
+            for win, dsn in self._window_designs:
+                same = False
+                with suppress(Exception):
+                    same = win is window or win == window
+                if not same:
+                    updated.append((win, dsn))
+            updated.append((window, design))
+            self._window_designs = updated[-32:]
+            self._last_design_win = window
+
+    def forget_design_window(self, window: Any) -> None:
+        if window is None:
+            return
+        with self._lock:
+            remaining: list[tuple[Any, Any]] = []
+            for win, dsn in self._window_designs:
+                same = False
+                with suppress(Exception):
+                    same = win is window or win == window
+                if not same:
+                    remaining.append((win, dsn))
+            self._window_designs = remaining
+            if self._last_design_win is not None:
+                same_last = False
+                with suppress(Exception):
+                    same_last = self._last_design_win is window or self._last_design_win == window
+                if same_last:
+                    self._last_design_win = remaining[-1][0] if remaining else None
+
+    def resolve_window_design(self, window: Any) -> Any | None:
+        if window is None:
+            return None
+        with self._lock:
+            for win, dsn in reversed(self._window_designs):
+                same = False
+                with suppress(Exception):
+                    same = win is window or win == window
+                if same:
+                    return dsn
+        return None
+
+    def last_design_window(self) -> Any | None:
+        with self._lock:
+            return self._last_design_win
+
+    def tracked_design_windows(self) -> list[tuple[Any, Any]]:
+        with self._lock:
+            return list(reversed(self._window_designs))
 
     def set_port(self, port: int | None) -> None:
         with self._lock:
@@ -836,6 +1370,7 @@ class ContextRegistry:
         bbox_uu: list[float] | None,
         revision: dict[str, Any],
         branch_items: list[str] | None = None,
+        extra_fields: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         root = (
             self.contexts_directory
@@ -872,6 +1407,10 @@ class ContextRegistry:
                 "bbox_uu": copy.deepcopy(bbox_uu),
                 "revision": copy.deepcopy(revision),
             }
+            if extra_fields:
+                for key, val in extra_fields.items():
+                    if key not in record:
+                        record[key] = copy.deepcopy(val)
             persist_context_ref(record, directory=root)
             self._records[ref_id] = copy.deepcopy(record)
             self._records.move_to_end(ref_id)
@@ -898,16 +1437,18 @@ class ContextRegistry:
     def capture_design(
         self, design: Any, window: Any = None, surface: str = "design-window"
     ) -> dict[str, Any]:
-        del window, surface
+        del surface
         if design is None:
             raise ValueError("a live design is required")
+        if window is not None:
+            self.remember_design_window(window, design)
         identity, display_name = _design_identity(design)
         workspace_path = identity.get("workspace_path", "")
-        sel_summary = _selection_summary(_safe_attr(design, "selected_objects", ()))
+        sel_summary = _selection_summary(_iter_selected_objects(design), design=design)
         items = sel_summary["items"]
         total = int(sel_summary["count"])
         scope = "selection" if total > 0 else "design"
-        editor = _editor_from_view(identity.get("view", ""))
+        editor = _editor_from_design(design, identity.get("view", ""))
         fingerprint = compute_cellview_fingerprint(design)
         mtime_ns, _ = _stat_info(workspace_path or None)
         revision = {
@@ -915,6 +1456,10 @@ class ContextRegistry:
             "value": fingerprint,
             "stat_mtime_ns": mtime_ns,
         }
+        extra_fields: dict[str, Any] = {}
+        read_only = _design_is_read_only(design)
+        if read_only is not None:
+            extra_fields["is_read_only"] = read_only
         return self._persist_and_store(
             eda_prefix="ADS",
             design_label=_short_design_label(identity, display_name),
@@ -926,6 +1471,7 @@ class ContextRegistry:
             selection_total=total,
             bbox_uu=sel_summary["bbox_uu"],
             revision=revision,
+            extra_fields=extra_fields or None,
         )
 
     def capture_workspace_items(self, items: Any, workspace_path: str = "") -> dict[str, Any]:
@@ -960,15 +1506,35 @@ class ContextRegistry:
     def capture_dds(self, dds_file: Any, window: Any = None) -> dict[str, Any]:
         if dds_file is None:
             raise ValueError("a live DDS file is required")
-        path = _dds_path(dds_file)
+        path = _dds_path(dds_file, window=window)
         page = _dds_page(window)
-        file_name = (
-            Path(path).name if path else _bounded_text(_safe_attr(dds_file, "name") or "DDS")
-        )
+        raw_name = _bounded_text(_safe_attr(dds_file, "name")).strip()
+        if path:
+            file_name = Path(path).name
+        elif raw_name:
+            file_name = (
+                raw_name
+                if (_is_unsaved_dds_name(raw_name) or raw_name.lower().endswith(".dds"))
+                else f"{raw_name}.dds"
+            )
+        else:
+            file_name = "DDS"
         design_label = f"{file_name}#{page}" if page else file_name
         design_or_cv = f"{path}#{page}" if (path and page) else (path or design_label)
-        workspace_or_project = str(Path(path).parent) if path else ""
-        sel_summary = _selection_summary(_safe_attr(dds_file, "selected_objects", ()))
+        workspace_or_project = ""
+        if path:
+            with suppress(OSError, ValueError):
+                p_obj = Path(path)
+                if p_obj.is_absolute():
+                    workspace_or_project = str(p_obj.parent)
+        selected_source: Any = None
+        if window is not None:
+            page_obj = _safe_attr(window, "current_page")
+            if page_obj is not None and hasattr(page_obj, "selected_objects"):
+                selected_source = _safe_attr(page_obj, "selected_objects", ())
+        if selected_source is None:
+            selected_source = _safe_attr(dds_file, "selected_objects", ())
+        sel_summary = _selection_summary(selected_source)
         return self._persist_and_store(
             eda_prefix="DDS",
             design_label=design_label,
@@ -1010,4 +1576,6 @@ class ContextRegistry:
     def stop(self) -> None:
         with self._lock:
             self._records.clear()
+            self._window_designs.clear()
+            self._last_design_win = None
             self._ui_status = {"state": "stopped", "profile": self.profile}
