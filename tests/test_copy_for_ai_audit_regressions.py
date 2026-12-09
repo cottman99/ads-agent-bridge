@@ -336,7 +336,7 @@ def test_p0_1_ads2025_u2_de_startup_and_design_capture_without_2026_apis(
     de_app.DesignWindowChange = SimpleNamespace(
         OPENED="OPENED", CLOSED="CLOSED", SAVED_AS="SAVED_AS", PUSHED="PUSHED", POPPED="POPPED"
     )
-    de_app.register_design_window_callback = lambda cb: (win_callbacks.append(cb) or "dw-tok")
+    de_app.register_design_window_callback = lambda cb: win_callbacks.append(cb) or "dw-tok"
     de_app.unregister_design_window_callback = lambda tok: unregistered.append(tok)
     # Intentionally NO get_design_in_uu_from_window and NO experimental.selected_workspace_items!
     _install_fake_keysight(monkeypatch, de=de, de_app=de_app)
@@ -635,9 +635,9 @@ def test_p0_4_de_main_popup_only_injects_on_workspace_tree_widgets(
     for bad_widget in (toolbar, tabbar, dock, header, console, console_vp, log_tree):
         m = _Menu()
         cb(m, bad_widget)
-        assert (
-            m.actions() == []
-        ), f"unexpected Copy for AI injected on {bad_widget._class_name}/{bad_widget._object_name}"
+        assert m.actions() == [], (
+            f"unexpected Copy for AI injected on {bad_widget._class_name}/{bad_widget._object_name}"
+        )
 
     # Folder / Library View tree AND its viewport MUST get "Copy for AI"
     folder_tree = _FakeQtWidget(
@@ -1180,9 +1180,9 @@ def test_p1_10_hardening_shortcut_main_window_fallback_socket_timeout_and_hygien
             WindowType=de_app.WindowType,
             current_window=lambda: main_win,
             get_design_in_uu_from_window=lambda w: design if w is sch_win else None,
-            find_windows_by_type=lambda wt: [sch_win]
-            if wt == de_app.WindowType.SCHEMATIC_WINDOW
-            else [],
+            find_windows_by_type=lambda wt: (
+                [sch_win] if wt == de_app.WindowType.SCHEMATIC_WINDOW else []
+            ),
         )
     }
     captured = rt._context_capture_active_design()
