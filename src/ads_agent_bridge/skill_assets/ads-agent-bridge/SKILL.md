@@ -31,6 +31,8 @@ Whenever the user pastes an `eda://c/<id>` link (or asks about their current sel
 | `eda.run(mode="copy_solve")` | Explicit opt-in isolated sandbox copy in `<ads_data_dir>/isolated_runs/<patch_id>/` (auto-pruned, max 3 kept) **only** when the user explicitly requests isolation or parallel destructive sweeps. Never auto-guess EDA hierarchy branching—backup/copy decisions belong to the user. |
 | `eda.job` | Poll (`status`), wait (`wait`), cancel (`cancel`), or roll back (`rollback`) a patch or detached job. |
 
+**Ask before saving**: a step that writes the person's open workspace to disk (`mode="background"`, or live code that saves or solves in place) returns `needs_approval` from `eda-bridge-runtime`. Say what will be saved and why, wait for their yes, then call again with `save_approved=true`; a saved edit leaves the no-prompt rollback path, so say that too. Offer `mode="copy_solve"` when they want their files untouched.
+
 ## Honest Rollback Modes (`eda.live_patch` & `eda.rollback`)
 
 - **`revert_unsaved`**: Used when the target design had no prior unsaved modifications (`pre_modified=False`). `eda.rollback` reloads from disk and verifies the pre-patch `cellview_fingerprint` is restored.
