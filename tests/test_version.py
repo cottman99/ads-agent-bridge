@@ -9,7 +9,7 @@ def test_runtime_version_matches_package_metadata():
     match = re.search(r'^version = "([^"]+)"$', pyproject, re.MULTILINE)
 
     assert match is not None
-    assert match.group(1) == "0.6.0a3"
+    assert match.group(1) == "0.6.0a4"
     assert __version__ == match.group(1)
 
 
@@ -81,7 +81,6 @@ def test_bilingual_readmes_share_navigation_and_user_facing_visual_assets():
         "docs/assets/readme/v05-dsh-at-picker.png",
         "docs/assets/readme/ads-native-schematic.png",
         "docs/assets/readme/ads-native-dds.png",
-        "docs/assets/readme/supervised-live-edit-latency.png",
     ):
         assert (root / relative_path).is_file()
         assert relative_path in english
@@ -94,11 +93,10 @@ def test_bilingual_readmes_share_navigation_and_user_facing_visual_assets():
             "db_uu.Transaction",
             "adsMomWrapper",
             "inspect_citi",
-            "revert_unsaved",
-            "delete_branch",
-            "manual_undo",
+            "save_policy",
+            "unsupported_operation",
         ):
-            assert required_token in text, f"{readme_name} missing v0.5 token: {required_token}"
+            assert required_token in text, f"{readme_name} missing v0.6 token: {required_token}"
         for forbidden_token in (
             "showcase-ads-popover.png",
             "popover.py",
@@ -112,9 +110,11 @@ def test_bilingual_readmes_share_navigation_and_user_facing_visual_assets():
             "dds.create",
             "experience.",
             "0.3.0a1",
+            "ACTIVE JOBS & PATCHES",
+            "Patch-local rollback",
         ):
             assert forbidden_token not in text, (
-                f"{readme_name} still contains obsolete v0.3 token: {forbidden_token}"
+                f"{readme_name} still contains obsolete token: {forbidden_token}"
             )
 
     assert (root / "docs/assets/readme/social-preview-v2.png").is_file()
@@ -128,11 +128,8 @@ def test_public_capability_claims_keep_plugin_and_comparison_scope_explicit():
 
     for readme in (english, chinese):
         assert "docs/CAPABILITY_MATRIX.md" in readme
-        assert "docs/BENCHMARK_ADS2027_HEADLESS_AC.md" in readme
-        assert "docs/benchmarks/ads2027-v3-public-summary.json" in readme
+        assert "docs/BENCHMARK_ADS2027_HEADLESS_AC.md" not in readme
 
-    assert "not a full-product comparison" in english
-    assert "不是完整产品对比" in chinese
     assert "**Validated**" in matrix
     assert "**Compared**" in matrix
     assert "**Available (bounded)**" in matrix

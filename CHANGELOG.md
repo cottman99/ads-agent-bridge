@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0a4 - 2026-12-10
+
+- **Bilingual README alignment & stale benchmark removal**: Align `README.md` and `README.zh-CN.md` with `v0.6.0a4` (`save_policy`, retired programmatic `eda.rollback`, Qt `postEvent` UI dispatch, streamlined `/ui`), remove outdated pre-v0.6.0a4 latency and ADS 2027 official MCP comparisons pending re-benchmarking, and bump `eda-bridge-runtime>=0.6.0a4,<0.7`.
+
 ## 0.6.0a3 - 2026-12-10
 
 - **Event-driven Qt `postEvent` dispatcher**: Replace fixed 40 ms `QTimer` polling in `_Dispatcher` with Qt `postEvent` wakeup (zero idle firing, `<1 ms` dispatch) while preserving mock fallback.
