@@ -1,10 +1,30 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 from ads_agent_bridge.addon.AdsAgentBridge.context import ContextRegistry
-from ads_agent_bridge.addon.AdsAgentBridge.server import _Runtime
+
+
+def _load_server_runtime():
+    if "PySide6" not in sys.modules:
+        fake_qt = ModuleType("PySide6")
+        fake_core = ModuleType("PySide6.QtCore")
+        fake_core.QObject = object
+        fake_core.QEvent = type("QEvent", (), {"Type": type("Type", (), {"User": 1000})})
+        fake_core.QCoreApplication = type(
+            "QCoreApplication", (), {"postEvent": staticmethod(lambda *a, **k: None)}
+        )
+        fake_widgets = ModuleType("PySide6.QtWidgets")
+        fake_qt.QtCore = fake_core
+        fake_qt.QtWidgets = fake_widgets
+        sys.modules["PySide6"] = fake_qt
+        sys.modules["PySide6.QtCore"] = fake_core
+        sys.modules["PySide6.QtWidgets"] = fake_widgets
+    from ads_agent_bridge.addon.AdsAgentBridge.server import _Runtime
+
+    return _Runtime
 
 
 class RectPlot:
@@ -114,6 +134,7 @@ def test_dds_server_eda_inspect_populates_dds_context(tmp_path: Path) -> None:
     )
     dds_mod = SimpleNamespace(get_dds_files=lambda: [dds_file])
 
+    _Runtime = _load_server_runtime()
     srv = _Runtime("dds", "dds")
     srv.namespace = {"dds": dds_mod}
     code = (
