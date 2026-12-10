@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ads-agent-bridge"
-version = "0.6.0a3"
+version = "0.6.0a4"
 description = "Unofficial local documentation and automation bridge for Keysight ADS"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -23,7 +23,7 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
-  "eda-bridge-runtime>=0.6.0a3,<0.7",
+  "eda-bridge-runtime>=0.6.0a4,<0.7",
 ]
 
 [project.urls]
