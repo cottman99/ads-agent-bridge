@@ -19,6 +19,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -804,11 +805,67 @@ class _Runtime:
         if db_uu_mod is not None:
             api.db = db_uu_mod
 
+        dds_file_obj = None
+        dds_path_str: str | None = None
+        dds_page_name: str | None = None
+        dds_default_dataset: str | None = None
+        dds_selected: list[Any] = []
+        if self.profile == "dds":
+            dds_mod = self.namespace.get("dds")
+            target_dds_hint = str(
+                args.get("expected_cellview") or args.get("cellview") or ""
+            ).strip()
+            target_file_hint, target_page_hint = (
+                target_dds_hint.split("#", 1) if "#" in target_dds_hint else (target_dds_hint, "")
+            )
+            if dds_mod is not None and hasattr(dds_mod, "get_dds_files"):
+                with suppress(Exception):
+                    open_files = list(dds_mod.get_dds_files() or [])
+                    for candidate in open_files:
+                        cand_name = str(getattr(candidate, "name", "") or "").strip()
+                        if target_file_hint and (
+                            cand_name == target_file_hint
+                            or Path(cand_name).name == Path(target_file_hint).name
+                        ):
+                            dds_file_obj = candidate
+                            break
+                    if dds_file_obj is None and open_files:
+                        dds_file_obj = open_files[0]
+            if dds_file_obj is not None:
+                dds_path_str = str(getattr(dds_file_obj, "name", "") or "").strip() or None
+                with suppress(Exception):
+                    ds_val = getattr(dds_file_obj, "default_dataset", None)
+                    if ds_val:
+                        dds_default_dataset = str(ds_val)
+                with suppress(Exception):
+                    pages = list(getattr(dds_file_obj, "pages", None) or [])
+                    if target_page_hint:
+                        for p in pages:
+                            if str(getattr(p, "name", "") or "") == target_page_hint:
+                                dds_page_name = target_page_hint
+                                dds_selected = list(getattr(p, "selected_objects", None) or [])
+                                break
+                    if dds_page_name is None and pages:
+                        dds_page_name = str(getattr(pages[0], "name", "") or "") or None
+                if not dds_selected:
+                    with suppress(Exception):
+                        dds_selected = list(getattr(dds_file_obj, "selected_objects", None) or [])
+
         context = {
             "workspace": workspace,
-            "cellview": cellview,
+            "cellview": cellview
+            or (
+                f"{dds_path_str}#{dds_page_name}"
+                if dds_path_str and dds_page_name
+                else dds_path_str
+            ),
             "design": design,
             "designs": designs_map,
+            "dds_file": dds_file_obj,
+            "dds_path": dds_path_str,
+            "page": dds_page_name,
+            "default_dataset": dds_default_dataset,
+            "selected_objects": dds_selected,
             "mode": mode,
             "patch_id": patch_id,
         }
@@ -825,12 +882,17 @@ class _Runtime:
             program_result = execute_python(program, api, context, max_output_bytes=max_out)
 
         if is_inspect:
-            return {
+            inspect_res: dict[str, Any] = {
                 "result": program_result,
                 "workspace": workspace,
-                "cellview": cellview,
+                "cellview": context["cellview"],
                 "elapsed_ms": round((time.monotonic() - started) * 1000, 3),
             }
+            if self.profile == "dds":
+                inspect_res["dds_path"] = dds_path_str
+                inspect_res["page"] = dds_page_name
+                inspect_res["default_dataset"] = dds_default_dataset
+            return inspect_res
 
         post_fp = compute_cellview_fingerprint(design) if design is not None else None
         rollback_mode = "manual_undo" if design is not None and tx_type is not None else "none"
