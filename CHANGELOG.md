@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0a3 - 2026-12-10
+
+- **Event-driven Qt `postEvent` dispatcher**: Replace fixed 40 ms `QTimer` polling in `_Dispatcher` with Qt `postEvent` wakeup (zero idle firing, `<1 ms` dispatch) while preserving mock fallback.
+- **Hot docs query optimization & security hardening**: Skip full-directory HTML `fingerprint()` walks on warm queries, clamp `max_chars` safely, tighten Linux `0o700`/`O_CREAT|O_EXCL 0o600` session token writes, and align SKILL/README docs with `eda-bridge-runtime>=0.6.0a3,<0.7`.
+
 ## 0.6.0a2 - 2026-12-09
 
 - **Retire fragile in-place programmatic rollback**: Return explicit `unsupported_operation` on `eda.rollback` while preserving `db_uu.Transaction` for native single-`Ctrl+Z`; on validation failure, preserve the live state with `partial_mutation_possible=True`.

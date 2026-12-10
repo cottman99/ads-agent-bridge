@@ -622,7 +622,7 @@ class AdsAdapter(Adapter):
         if not source_ref:
             raise ValueError("docs.get requires payload.path")
         focus = payload.get("focus")
-        max_chars = int(payload.get("max_chars") or 4000)
+        max_chars = max(200, min(12000, int(payload.get("max_chars") or 4000)))
         instance = _select_instance_for_request(payload, request.target)
         raw = get_document(instance, source_ref, focus=focus, max_chars=max_chars)
         if raw.get("excerpt") is not None:

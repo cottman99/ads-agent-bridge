@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -222,22 +223,42 @@ def _write_manifest(path: Path, payload: dict[str, object]) -> None:
     _atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
+def _reusable_fast_index(instance: AdsInstance, manifest: dict, db_path: Path) -> bool:
+    if (
+        manifest.get("schema_version") != INDEX_SCHEMA_VERSION
+        or manifest.get("instance_id") != instance.instance_id
+        or manifest.get("product_version") != instance.product_version
+        or manifest.get("install_root") != instance.install_root
+        or manifest.get("docs_roots") != instance.docs_roots
+        or not manifest.get("fingerprint")
+        or not db_path.is_file()
+    ):
+        return False
+    try:
+        with closing(
+            sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        ) as connection:
+            connection.execute(
+                "SELECT domain, source_root, relative_path, source_ref, title, content, "
+                "mtime_ns, size, enriched, markdown_path FROM pages LIMIT 0"
+            )
+    except sqlite3.Error:
+        return False
+    return True
+
+
 def ensure_fast_index(instance: AdsInstance, force: bool = False) -> dict[str, object]:
     cache = docs_cache(instance.instance_id)
     previous = _load_manifest(cache / "manifest.json") or {}
-    if (
-        not force
-        and (cache / "fast-index.sqlite").is_file()
-        and previous.get("schema_version") == INDEX_SCHEMA_VERSION
-    ):
-        current_fingerprint, _ = fingerprint(instance)
-        if previous.get("fingerprint") == current_fingerprint:
-            return {
-                **previous,
-                "status": "ready",
-                "reused": True,
-                "db_path": str(cache / "fast-index.sqlite"),
-            }
+    # Queries validate only the cached index, never walk the installed HTML tree.
+    # Explicit builds and status checks perform source fingerprint validation.
+    if not force and _reusable_fast_index(instance, previous, cache / "fast-index.sqlite"):
+        return {
+            **previous,
+            "status": "ready",
+            "reused": True,
+            "db_path": str(cache / "fast-index.sqlite"),
+        }
     with build_lock(docs_cache(instance.instance_id) / ".index.lock"):
         return _ensure_fast_index(instance, force)
 
@@ -252,7 +273,7 @@ def _ensure_fast_index(instance: AdsInstance, force: bool = False) -> dict[str, 
     if not force and db_path.is_file() and manifest_path.is_file():
         manifest = _load_manifest(manifest_path) or {}
         if (
-            manifest.get("schema_version") == INDEX_SCHEMA_VERSION
+            _reusable_fast_index(instance, manifest, db_path)
             and manifest.get("fingerprint") == current_fingerprint
         ):
             return {
@@ -339,6 +360,8 @@ def _ensure_fast_index(instance: AdsInstance, force: bool = False) -> dict[str, 
         "schema_version": INDEX_SCHEMA_VERSION,
         "instance_id": instance.instance_id,
         "product_version": instance.product_version,
+        "install_root": instance.install_root,
+        "docs_roots": instance.docs_roots,
         "fingerprint": current_fingerprint,
         "source_file_count": file_count,
         "indexed_file_count": indexed,
@@ -362,13 +385,13 @@ def build_full_index(
 def _build_full_index(
     instance: AdsInstance, *, force: bool = False, max_pages: int | None = None
 ) -> dict[str, object]:
-    state = ensure_fast_index(instance)
+    state = _ensure_fast_index(instance, force=force)
     cache = docs_cache(instance.instance_id)
     db_path = Path(str(state["db_path"]))
     manifest_path = cache / "manifest.json"
     errors: list[dict[str, str]] = []
     converted = 0
-    with sqlite3.connect(db_path) as connection:
+    with closing(sqlite3.connect(db_path)) as connection, connection:
         connection.row_factory = sqlite3.Row
         where = "" if force else " WHERE enriched = 0"
         limit = "" if max_pages is None else f" LIMIT {max(0, int(max_pages))}"
@@ -437,7 +460,7 @@ def _build_full_index(
 
 def _database_progress(db_path: Path) -> tuple[int, int] | None:
     try:
-        with sqlite3.connect(db_path, timeout=0.25) as connection:
+        with closing(sqlite3.connect(db_path, timeout=0.25)) as connection:
             row = connection.execute(
                 "SELECT count(*), sum(CASE WHEN enriched = 1 THEN 1 ELSE 0 END) FROM pages"
             ).fetchone()
@@ -514,6 +537,17 @@ def status(instance: AdsInstance) -> dict[str, object]:
             **payload,
             "status": "stale",
             "stale_reason": "schema_version",
+            "db_path": str(db_path),
+            "background_build": None,
+        }
+    current_fingerprint, _ = fingerprint(instance)
+    if payload.get("fingerprint") != current_fingerprint or not _reusable_fast_index(
+        instance, payload, db_path
+    ):
+        return {
+            **payload,
+            "status": "stale",
+            "stale_reason": "sources_or_index",
             "db_path": str(db_path),
             "background_build": None,
         }
@@ -772,7 +806,7 @@ def _query_index(
         f"({' + '.join(score_parts)}) AS relevance FROM pages WHERE {where} "
         "ORDER BY relevance DESC, title, relative_path LIMIT ?"
     )
-    with sqlite3.connect(db_path) as connection:
+    with closing(sqlite3.connect(db_path)) as connection:
         connection.row_factory = sqlite3.Row
         rows = [
             dict(row)
@@ -878,7 +912,7 @@ def get_document(
         raise ValueError(f"max_chars must be between 200 and {MAX_GET_CHARS}.")
     state = _index_state or ensure_fast_index(instance)
     db_path = Path(str(state["db_path"]))
-    with sqlite3.connect(db_path) as connection:
+    with closing(sqlite3.connect(db_path)) as connection:
         connection.row_factory = sqlite3.Row
         stored = connection.execute(
             "SELECT domain, source_root, relative_path, source_ref, title, content, enriched "
@@ -903,7 +937,7 @@ def get_document(
                 docs_cache(instance.instance_id), root, str(row["relative_path"])
             )
             _atomic_write_text(markdown, content)
-            with sqlite3.connect(db_path) as connection:
+            with closing(sqlite3.connect(db_path)) as connection, connection:
                 connection.execute(
                     "UPDATE pages SET title = ?, content = ?, enriched = 1, markdown_path = ? WHERE source_ref = ?",
                     (title, content, str(markdown), source_ref),

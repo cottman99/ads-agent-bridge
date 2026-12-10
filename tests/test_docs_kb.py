@@ -45,6 +45,15 @@ def test_fast_index_and_query(tmp_path: Path, monkeypatch) -> None:
     assert built["reused"] is False
     assert ensure_fast_index(instance)["reused"] is True
     result = query(instance, "create_workspace")
+    with monkeypatch.context() as hot_query:
+
+        def unexpected_scan(*_args, **_kwargs):
+            pytest.fail("Hot queries must not scan the HTML tree")
+
+        hot_query.setattr(docs_kb, "fingerprint", unexpected_scan)
+        hot_query.setattr(docs_kb, "_iter_html", unexpected_scan)
+        assert query(instance, "create_workspace")["result_count"] == 1
+        assert ensure_fast_index(instance)["reused"] is True
     assert result["results"][0]["title"] == "Create Workspace"
     assert result["results"][0]["source_ref"].startswith("ads-doc:v1:ads-2025-test:python:")
     assert "source_path" not in result["results"][0]
@@ -52,6 +61,47 @@ def test_fast_index_and_query(tmp_path: Path, monkeypatch) -> None:
     assert result["results"][0]["runtime_verified"] is False
     with pytest.raises(ValueError, match="limit must be between"):
         query(instance, "create_workspace", limit=21)
+
+
+@pytest.mark.parametrize("refresh", ["force", "build", "force_build"])
+def test_explicit_refresh_detects_source_changes(tmp_path: Path, monkeypatch, refresh) -> None:
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    source = docs / "workspace.html"
+    source.write_text("<title>original_symbol</title>", encoding="utf-8")
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(docs_kb, "docs_cache", lambda *_args, **_kwargs: cache)
+    instance = AdsInstance(
+        instance_id="ads-refresh-test",
+        install_root=str(tmp_path),
+        product_version="ADS 2025",
+        year=2025,
+        update=None,
+        platform="test",
+        support_tier="stable",
+        docs_roots={"python": [str(docs)]},
+    )
+    ensure_fast_index(instance)
+    source.write_text("<title>replacement_symbol_longer</title>", encoding="utf-8")
+    assert status(instance)["status"] == "stale"
+    if refresh == "force":
+        ensure_fast_index(instance, force=True)
+    else:
+        build_full_index(instance, force=refresh == "force_build")
+    assert status(instance)["status"] == "ready"
+    assert query(instance, "replacement_symbol_longer")["result_count"] == 1
+
+    # A current manifest alone cannot make an incomplete SQLite schema reusable.
+    with sqlite3.connect(cache / "fast-index.sqlite") as connection:
+        connection.execute("DROP TABLE pages")
+    connection.close()
+    assert ensure_fast_index(instance)["reused"] is False
+    manifest_path = cache / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest.pop("product_version")
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert ensure_fast_index(instance)["reused"] is False
 
 
 def test_full_index_writes_private_markdown_and_enriches_query(tmp_path: Path, monkeypatch) -> None:

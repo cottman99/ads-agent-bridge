@@ -77,7 +77,13 @@ except ImportError:
     try:
         from PySide2 import QtCore, QtWidgets
     except ImportError:
-        from qtpy import QtCore, QtWidgets
+        try:
+            from qtpy import QtCore, QtWidgets
+        except ImportError:
+            try:
+                from PyQt6 import QtCore, QtWidgets
+            except ImportError:
+                from PyQt5 import QtCore, QtWidgets
 
 
 HOST = "127.0.0.1"
@@ -179,21 +185,63 @@ class _Dispatcher(QtCore.QObject):
     def __init__(self) -> None:
         super().__init__()
         self._tasks: queue.Queue[_Task] = queue.Queue()
-        self._timer = QtCore.QTimer(self)
-        self._timer.setInterval(40)
-        self._timer.timeout.connect(self._drain)
+        self._state_lock = threading.Lock()
+        self._stopped = False
+        self._event_type = None
+        self._timer = None
+        event = getattr(QtCore, "QEvent", None)
+        application = getattr(QtCore, "QCoreApplication", None)
+        if callable(getattr(event, "registerEventType", None)) and callable(
+            getattr(application, "postEvent", None)
+        ):
+            self._event_type = event.Type(event.registerEventType())
+        else:
+            # Older test doubles expose only QObject and QTimer.
+            self._timer = QtCore.QTimer(self)
+            self._timer.setInterval(40)
+            self._timer.timeout.connect(self._drain)
 
     def start(self) -> None:
-        self._timer.start()
+        with self._state_lock:
+            self._stopped = False
+            if self._timer is not None:
+                self._timer.start()
 
     def stop(self) -> None:
-        self._timer.stop()
+        with self._state_lock:
+            self._stopped = True
+            if self._timer is not None:
+                self._timer.stop()
+            elif callable(getattr(QtCore.QCoreApplication, "removePostedEvents", None)):
+                QtCore.QCoreApplication.removePostedEvents(self, self._event_type)
+            while True:
+                try:
+                    task = self._tasks.get_nowait()
+                except queue.Empty:
+                    break
+                task.result = _error("ADS main-thread dispatcher stopped")
+                task.completed.set()
+
+    def event(self, event: Any) -> bool:
+        if self._event_type is not None and event.type() == self._event_type:
+            self._drain()
+            return True
+        return super().event(event)
 
     def call(self, callback: Callable[[], dict[str, Any]], timeout: float = 60) -> dict[str, Any]:
-        if QtCore.QThread.currentThread() == self.thread():
-            return callback()
         task = _Task(callback, threading.Event(), deadline=time.monotonic() + timeout)
-        self._tasks.put(task)
+        on_main_thread = QtCore.QThread.currentThread() == self.thread()
+        with self._state_lock:
+            if self._stopped:
+                return _error("ADS main-thread dispatcher stopped")
+            if not on_main_thread:
+                self._tasks.put(task)
+                if self._event_type is not None:
+                    # One event per enqueue: no pending flag/reset race can lose a wakeup.
+                    # Serialize posting with stop(), so shutdown removes every posted event.
+                    QtCore.QCoreApplication.postEvent(self, QtCore.QEvent(self._event_type))
+        if on_main_thread:
+            return callback()
         if not task.completed.wait(timeout=timeout):
             raise TimeoutError("ADS main-thread dispatch timed out")
         assert task.result is not None
@@ -201,10 +249,13 @@ class _Dispatcher(QtCore.QObject):
 
     def _drain(self) -> None:
         while True:
-            try:
-                task = self._tasks.get_nowait()
-            except queue.Empty:
-                return
+            with self._state_lock:
+                if self._stopped:
+                    return
+                try:
+                    task = self._tasks.get_nowait()
+                except queue.Empty:
+                    return
             try:
                 if time.monotonic() >= task.deadline:
                     raise TimeoutError("ADS task expired before main-thread execution")
@@ -1889,6 +1940,9 @@ class BridgeServer:
     def _write_session(self) -> None:
         path = _session_path(self.slot, self.profile)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                path.parent.chmod(0o700)
         temporary = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
         payload = {
             "schema_version": 1,
@@ -1904,9 +1958,20 @@ class BridgeServer:
             "hpeesof_dir": os.environ.get("HPEESOF_DIR", ""),
             "managed_session_id": os.environ.get("ADS_AGENT_MANAGED_SESSION_ID"),
         }
-        temporary.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         with contextlib.suppress(OSError):
-            temporary.chmod(0o600)
+            temporary.unlink()
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        fd = os.open(str(temporary), flags, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, indent=2))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+            raise
+        if os.name != "nt":
+            with contextlib.suppress(OSError):
+                temporary.chmod(0o600)
         os.replace(temporary, path)
 
     def _remove_owned_session(self) -> None:

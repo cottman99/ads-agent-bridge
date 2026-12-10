@@ -1,8 +1,15 @@
-# Background `copy_solve` workflows (Circuit & Momentum EM)
+# Background workflows (Circuit & Momentum EM)
 
-Use `eda.run(mode="copy_solve")` whenever a simulation, parametric sweep, or heavy layout/EM flow should run without blocking the live ADS GUI or mutating the user's open workspace.
+Use `eda.run(mode="background")` for detached, zero-copy execution on the current workspace without blocking the live ADS GUI. Native ADS netlisting and simulation can save designs and write datasets in that workspace; coordinate workspace writes with the live session.
 
-## Execution Model
+Use `eda.run(mode="copy_solve")` only when the user requests an isolated workspace copy or parallel destructive sweeps. Avoiding GUI blocking alone does not require a copy.
+
+| Mode | Workspace | Exported artifacts |
+| --- | --- | --- |
+| `background` | Current workspace, in place; no cloning | `<ads_data_dir>/runs/<patch_id>/artifacts` |
+| `copy_solve` | Isolated copy under `<ads_data_dir>/isolated_runs/<patch_id>/` | Isolated run artifacts; at most 3 runs retained |
+
+## Isolated `copy_solve` Execution Model
 
 1. The bridge worker copies the source workspace to an isolated sibling staging directory, computes and verifies its SHA-256 `workspace_fingerprint`, and executes `def run(api, context)` in a fresh ADS Python subprocess.
 2. `api` exposes `api.de`, `api.db` (`keysight.ads.de.db_uu`), `api.ael`, and `api.dds` (for DDS profile).
