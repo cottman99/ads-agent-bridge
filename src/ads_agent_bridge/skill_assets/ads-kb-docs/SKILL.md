@@ -29,7 +29,7 @@ If no default ADS instance is configured, run `ads-agent setup`. When several ve
 
 ## Query
 
-Query the configured installation through Runtime's `eda.read` lane. Discover
+Query the configured installation through Runtime's public `eda.docs` tool. Discover
 capabilities once if this MCP process has not cached the documentation operation
 metadata. Domain filters are explicit narrowing tools, not API-language labels:
 omit them for product-wide capability checks because Python automation can be
@@ -84,7 +84,7 @@ Do not fall back merely because the first attempt failed. First distinguish a wr
 Run the fast idempotent bootstrap when the selected installation or docs changed:
 
 ```text
-ads-agent docs ensure --ads <instance-id>
+ads-agent docs ensure --ads <instance-id> --force
 ```
 
 Build searchable Markdown and enrich the local SQLite index in the background when full-text retrieval is useful:
@@ -109,4 +109,4 @@ If `ADS_DOC_REPO` points to a full `keysight-ads-agent-kit` checkout, prefer its
 
 ## Automatic preparation
 
-The first query prepares supported local sources when Markdown is absent. Source changes refresh the private version partition under a single build lock. Existing Markdown is preserved. Inspect ready, partial, building or source-missing state without interpreting it as execution permission. Missing documentation does not disable native execution. Official examples, installed SDK signatures/docstrings and bounded native observations can supply additional evidence; source code is never imported merely to index it.
+The first query prepares supported local sources when Markdown is absent. Later queries reuse a valid index without scanning the source tree. Use `docs status` to check for source changes, then `docs ensure --force` or `docs build` to refresh the private version partition under a single build lock. Existing Markdown is preserved. Inspect ready, partial, building or source-missing state without interpreting it as execution permission. Missing documentation does not disable native execution. Official examples, installed SDK signatures/docstrings and bounded native observations can supply additional evidence; source code is never imported merely to index it.

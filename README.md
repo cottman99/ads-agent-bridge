@@ -109,16 +109,16 @@ Expected green check from `eda-runtime doctor --probe`:
 ### Option B — Laptop AI Client (Windows / macOS / Linux) + Remote Linux ADS Server (SSH)
 
 1. **On the remote Linux ADS server**: `pipx install "ads-agent-bridge==0.6.0a1"` and run `ads-agent setup`.
-2. **On your laptop**: install `eda-bridge-runtime==0.6.0a1` and provision the SSH Worker Kernel in one command:
+2. **On your laptop**: install `eda-bridge-runtime` and `ads-agent-bridge` in the same Python environment (so `connect` can bundle the SSH Worker Kernel) and provision in one command:
 
 ```console
-python -m pip install "eda-bridge-runtime==0.6.0a1"
+python -m pip install "eda-bridge-runtime" "ads-agent-bridge"
 eda-runtime connect --ssh user@ads-host
 # Optional: start loopback /ui console, Streamable HTTP /mcp, or opt-in remote clipboard mirror
 eda-runtime serve --mirror-remote-clipboard
 ```
 
-No `pipx` or suitable Python yet? Use the versioned `v0.6.0a1` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a2/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a2/install.ps1).
+No `pipx` or suitable Python yet? Use the versioned `v0.6.0a1` bootstrap installer for [Linux](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a3/install.sh) or [Windows PowerShell](https://github.com/cottman99/ads-agent-bridge/releases/download/v0.6.0a3/install.ps1).
 
 ### Connect Any MCP Client
 

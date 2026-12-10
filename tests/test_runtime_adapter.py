@@ -299,7 +299,7 @@ def test_copy_solve_detaches_with_accepted_and_job_status_cancel_work(
     )
     assert st.ok is True
     assert st.data["job_id"] == submit.job_id
-    assert st.data["status"] == "accepted"
+    assert st.data["status"] == "queued"
 
     cancel = service.handle(
         RequestEnvelope(operation="job.cancel", target={}, payload={"job_id": submit.job_id})
