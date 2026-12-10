@@ -596,7 +596,126 @@ def _selection_item(
     bbox = _extract_bbox_uu(value)
     if bbox is not None:
         item["bbox_uu"] = bbox
+    _attach_dds_selection_fields(value, type_name, item)
     return item
+
+
+def _compact_dds_scalar(value: Any, max_len: int = 120) -> str:
+    if value is None or isinstance(value, bool):
+        return ""
+    if isinstance(value, int | float):
+        return str(value)
+    return _bounded_text(value, max_len).strip()
+
+
+def _attach_dds_selection_fields(value: Any, type_name: str, item: dict[str, Any]) -> None:
+    low = type_name.lower()
+    # 1. TraceMarker / LineMarker
+    indep_val = _safe_attr(value, "indep_value")
+    dep_val = _safe_attr(value, "dep_value")
+    dep_vals = _safe_attr(value, "dep_values")
+    if indep_val is not None or dep_val is not None or dep_vals is not None or "marker" in low:
+        iv = _compact_dds_scalar(indep_val)
+        if iv:
+            item["indep_value"] = iv
+        dv = _compact_dds_scalar(dep_val)
+        if dv:
+            item["dep_value"] = dv
+        elif isinstance(dep_vals, list | tuple):
+            vals = [_compact_dds_scalar(v, 80) for v in dep_vals[:8]]
+            vals = [v for v in vals if v]
+            if vals:
+                item["dep_values"] = vals
+        for attr in ("marker_type", "mode", "index"):
+            raw = _safe_attr(value, attr)
+            if raw is not None and not isinstance(raw, bool):
+                text = _compact_dds_scalar(raw, 60)
+                if text:
+                    item[attr] = text
+        return
+
+    # 2. Plot / RectPlot / SmithChart / PolarPlot / Listing
+    traces_raw = _safe_attr(value, "traces")
+    title_val = _compact_dds_scalar(_safe_attr(value, "title"), 160)
+    if traces_raw is not None or any(
+        tok in low for tok in ("plot", "smith", "polar", "listing", "stacked")
+    ):
+        if title_val:
+            item["title"] = title_val
+        if isinstance(traces_raw, list | tuple) or (
+            traces_raw is not None
+            and hasattr(traces_raw, "__iter__")
+            and not isinstance(traces_raw, str | bytes)
+        ):
+            trace_summaries: list[dict[str, Any]] = []
+            with suppress(Exception):
+                for tr in list(traces_raw)[:12]:
+                    tr_entry: dict[str, Any] = {}
+                    tr_name = _compact_dds_scalar(_safe_attr(tr, "name"), 80)
+                    tr_expr = _compact_dds_scalar(_safe_attr(tr, "expression"), 160)
+                    if tr_name:
+                        tr_entry["name"] = tr_name
+                    if tr_expr:
+                        tr_entry["expression"] = tr_expr
+                    tr_markers = _safe_attr(tr, "markers")
+                    if tr_markers is not None and hasattr(tr_markers, "__iter__") and not isinstance(tr_markers, str | bytes):
+                        m_list = []
+                        with suppress(Exception):
+                            for m in list(tr_markers)[:6]:
+                                m_name = _compact_dds_scalar(_safe_attr(m, "name"), 40)
+                                m_x = _compact_dds_scalar(_safe_attr(m, "indep_value"), 40)
+                                m_y = _compact_dds_scalar(_safe_attr(m, "dep_value"), 40)
+                                if m_name or m_x or m_y:
+                                    m_list.append(
+                                        {k: v for k, v in (("name", m_name), ("indep_value", m_x), ("dep_value", m_y)) if v}
+                                    )
+                        if m_list:
+                            tr_entry["markers"] = m_list
+                    if tr_entry:
+                        trace_summaries.append(tr_entry)
+            if trace_summaries:
+                item["traces"] = trace_summaries
+        if _safe_attr(value, "is_deactivated") is True:
+            item["is_deactivated"] = True
+        return
+
+    # 3. Trace / TextTrace
+    expr_val = _compact_dds_scalar(_safe_attr(value, "expression"), 200)
+    trace_type = _compact_dds_scalar(_safe_attr(value, "trace_type"), 60)
+    if "trace" in low or (expr_val and (_safe_attr(value, "markers") is not None or trace_type)):
+        if expr_val:
+            item["expression"] = expr_val
+        if trace_type:
+            item["trace_type"] = trace_type
+        for axis_attr in ("indep_axis", "dep_axis"):
+            ax = _compact_dds_scalar(_safe_attr(value, axis_attr), 80)
+            if ax:
+                item[axis_attr] = ax
+        tr_markers = _safe_attr(value, "markers")
+        if tr_markers is not None and hasattr(tr_markers, "__iter__") and not isinstance(tr_markers, str | bytes):
+            m_list = []
+            with suppress(Exception):
+                for m in list(tr_markers)[:8]:
+                    m_name = _compact_dds_scalar(_safe_attr(m, "name"), 40)
+                    m_x = _compact_dds_scalar(_safe_attr(m, "indep_value"), 40)
+                    m_y = _compact_dds_scalar(_safe_attr(m, "dep_value"), 40)
+                    if m_name or m_x or m_y:
+                        m_list.append(
+                            {k: v for k, v in (("name", m_name), ("indep_value", m_x), ("dep_value", m_y)) if v}
+                        )
+            if m_list:
+                item["markers"] = m_list
+        return
+
+    # 4. Equation / PyEquation / UserEquation
+    if "equation" in low or expr_val:
+        if expr_val:
+            item["expression"] = expr_val
+        status_val = _compact_dds_scalar(_safe_attr(value, "status"), 60)
+        if status_val:
+            item["status"] = status_val
+        if _safe_attr(value, "is_deactivated") is True:
+            item["is_deactivated"] = True
 
 
 def _union_bbox(items: list[dict[str, Any]]) -> list[float] | None:
@@ -1535,6 +1654,21 @@ class ContextRegistry:
         if selected_source is None:
             selected_source = _safe_attr(dds_file, "selected_objects", ())
         sel_summary = _selection_summary(selected_source)
+        dds_meta: dict[str, Any] = {}
+        if page:
+            dds_meta["page"] = page
+        default_ds = _compact_dds_scalar(_safe_attr(dds_file, "default_dataset"), 200)
+        if default_ds:
+            dds_meta["default_dataset"] = default_ds
+        data_path = _compact_dds_scalar(_safe_attr(dds_file, "data_path"), 260)
+        if data_path:
+            dds_meta["data_path"] = data_path
+        aliases_raw = _safe_attr(dds_file, "dataset_aliases")
+        if isinstance(aliases_raw, dict) and aliases_raw:
+            dds_meta["dataset_aliases"] = {
+                _bounded_text(k, 80): _bounded_text(v, 200)
+                for k, v in list(aliases_raw.items())[:16]
+            }
         return self._persist_and_store(
             eda_prefix="DDS",
             design_label=design_label,
@@ -1546,6 +1680,7 @@ class ContextRegistry:
             selection_total=int(sel_summary["count"]),
             bbox_uu=sel_summary["bbox_uu"],
             revision=_stat_revision(path or None),
+            extra_fields={"dds": dds_meta} if dds_meta else None,
         )
 
     def list(self) -> list[dict[str, Any]]:
