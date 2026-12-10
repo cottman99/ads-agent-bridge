@@ -658,7 +658,11 @@ def _attach_dds_selection_fields(value: Any, type_name: str, item: dict[str, Any
                     if tr_expr:
                         tr_entry["expression"] = tr_expr
                     tr_markers = _safe_attr(tr, "markers")
-                    if tr_markers is not None and hasattr(tr_markers, "__iter__") and not isinstance(tr_markers, str | bytes):
+                    if (
+                        tr_markers is not None
+                        and hasattr(tr_markers, "__iter__")
+                        and not isinstance(tr_markers, str | bytes)
+                    ):
                         m_list = []
                         with suppress(Exception):
                             for m in list(tr_markers)[:6]:
@@ -667,7 +671,15 @@ def _attach_dds_selection_fields(value: Any, type_name: str, item: dict[str, Any
                                 m_y = _compact_dds_scalar(_safe_attr(m, "dep_value"), 40)
                                 if m_name or m_x or m_y:
                                     m_list.append(
-                                        {k: v for k, v in (("name", m_name), ("indep_value", m_x), ("dep_value", m_y)) if v}
+                                        {
+                                            k: v
+                                            for k, v in (
+                                                ("name", m_name),
+                                                ("indep_value", m_x),
+                                                ("dep_value", m_y),
+                                            )
+                                            if v
+                                        }
                                     )
                         if m_list:
                             tr_entry["markers"] = m_list
@@ -692,7 +704,11 @@ def _attach_dds_selection_fields(value: Any, type_name: str, item: dict[str, Any
             if ax:
                 item[axis_attr] = ax
         tr_markers = _safe_attr(value, "markers")
-        if tr_markers is not None and hasattr(tr_markers, "__iter__") and not isinstance(tr_markers, str | bytes):
+        if (
+            tr_markers is not None
+            and hasattr(tr_markers, "__iter__")
+            and not isinstance(tr_markers, str | bytes)
+        ):
             m_list = []
             with suppress(Exception):
                 for m in list(tr_markers)[:8]:
@@ -701,7 +717,15 @@ def _attach_dds_selection_fields(value: Any, type_name: str, item: dict[str, Any
                     m_y = _compact_dds_scalar(_safe_attr(m, "dep_value"), 40)
                     if m_name or m_x or m_y:
                         m_list.append(
-                            {k: v for k, v in (("name", m_name), ("indep_value", m_x), ("dep_value", m_y)) if v}
+                            {
+                                k: v
+                                for k, v in (
+                                    ("name", m_name),
+                                    ("indep_value", m_x),
+                                    ("dep_value", m_y),
+                                )
+                                if v
+                            }
                         )
             if m_list:
                 item["markers"] = m_list

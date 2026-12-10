@@ -812,7 +812,9 @@ class _Runtime:
         dds_selected: list[Any] = []
         if self.profile == "dds":
             dds_mod = self.namespace.get("dds")
-            target_dds_hint = str(args.get("expected_cellview") or args.get("cellview") or "").strip()
+            target_dds_hint = str(
+                args.get("expected_cellview") or args.get("cellview") or ""
+            ).strip()
             target_file_hint, target_page_hint = (
                 target_dds_hint.split("#", 1) if "#" in target_dds_hint else (target_dds_hint, "")
             )
@@ -851,7 +853,12 @@ class _Runtime:
 
         context = {
             "workspace": workspace,
-            "cellview": cellview or (f"{dds_path_str}#{dds_page_name}" if dds_path_str and dds_page_name else dds_path_str),
+            "cellview": cellview
+            or (
+                f"{dds_path_str}#{dds_page_name}"
+                if dds_path_str and dds_page_name
+                else dds_path_str
+            ),
             "design": design,
             "designs": designs_map,
             "dds_file": dds_file_obj,
