@@ -346,6 +346,26 @@ class AdsAdapter(Adapter):
             hint_pid = _optional_int(payload.get("pid"))
 
         explicit = target.get("slot") or payload.get("slot")
+        # A pasted capture pins the original process. Never fall through to
+        # workspace, newest process, or the sole remaining session.
+        if session_hint and any(session_hint.get(k) for k in ("pid", "port", "session_id")):
+            sessions = probed if probed is not None else self._probe_live_sessions(profile)
+            matches = [
+                s
+                for s in sessions
+                if s.get("reachable")
+                and (not explicit or normalize_slot(s["slot"]) == normalize_slot(str(explicit)))
+                and all(
+                    str(s.get(k)) == str(session_hint[k])
+                    for k in ("pid", "port", "session_id")
+                    if session_hint.get(k) is not None
+                )
+            ]
+            if len(matches) != 1:
+                raise ExecutionError(
+                    "target_changed", "Captured ADS session is no longer available"
+                )
+            return str(matches[0]["slot"]), _optional_int(matches[0].get("pid"))
         if explicit:
             explicit_slot = str(explicit)
             if hint_pid is not None:
@@ -763,6 +783,8 @@ class AdsAdapter(Adapter):
             "cellviews": payload.get("cellviews"),
             "timeout_seconds": timeout,
         }
+        if profile == "dds" and request.target.get("context_id"):
+            args["expected_selection"] = request.target.get("selection")
         resp = bridge_request(
             "eda.inspect",
             args,
@@ -820,6 +842,8 @@ class AdsAdapter(Adapter):
             "timeout_seconds": timeout,
             "admission": context.admission,
         }
+        if profile == "dds" and request.target.get("context_id"):
+            args["expected_selection"] = request.target.get("selection")
         resp = bridge_request(
             "eda.live_patch",
             args,

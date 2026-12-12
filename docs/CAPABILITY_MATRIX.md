@@ -1,4 +1,4 @@
-# ADS Agent Bridge — Capability, Version & Boundary Matrix (`v0.6.0a4`)
+# ADS Agent Bridge — Capability, Version & Boundary Matrix (`v0.6.0a5`)
 
 This document is the single source of truth for **Keysight ADS** capabilities, version/OS coverage, `Copy for AI` surface precision, and confirmed vendor API boundaries. It is updated as ADS versions and bridge capabilities evolve.
 
@@ -41,7 +41,7 @@ This document is the single source of truth for **Keysight ADS** capabilities, v
 
 | Capability | Mechanism | Status | Boundary / Contract |
 | :--- | :--- | :---: | :--- |
-| **Read-Only Inspect (`eda.inspect`)** | Official ADS Python via Qt `postEvent` UI dispatch (`<1 ms` dispatch) | ✅ Verified | Strictly read-only (zero transactions, zero undo entries). In DDS profile, populates `dds_file`, `dds_path`, `page`, `default_dataset`, `selected_objects`. |
+| **Read-Only Inspect (`eda.inspect`)** | Official ADS Python via Qt `postEvent` UI dispatch (`<1 ms` dispatch) | ✅ Verified | Strictly read-only (zero transactions, zero undo entries). In DDS profile, populates `dds_file`, `dds_path`, `page`, `default_dataset`, `selected_objects`. A copied DDS target fails with `target_changed` when its session, file, page or selection no longer matches. Resolve the snapshot to read the original selection. |
 | **Live Edit (`eda.run mode="live"`)** | Single `db_uu.Transaction` (one `Ctrl+Z`) + optional `branch_name` conflict-guarded copy | ✅ Verified | Governed by persistent 3-mode `save_policy`: `user_approval` (default, never auto-saves), `agent_decided`, or `auto_save` (single-cellview save after verified success). |
 | **Programmatic Rollback (`eda.rollback`)** | Retired | ⛔ Vendor Limit | Explicitly returns `unsupported_operation`; engineers use native ADS `Ctrl+Z` or explicit `branch_name` / `copy_solve`. |
 | **Background / Isolated Solve (`eda.run`)** | `hpeesofsim` (`run_schematic_sim`) & Momentum EM (`adsMomWrapper` / `run_momentum` + `inspect_citi`) | ✅ Verified | Zero-copy `mode="background"` or opt-in bounded `mode="copy_solve"` (max 3 auto-pruned copies). Cancellable via `eda.job(action="cancel")`. |

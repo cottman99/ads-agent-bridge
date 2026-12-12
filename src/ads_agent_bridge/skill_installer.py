@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from datetime import datetime, timezone
 from importlib.resources import files
 from pathlib import Path
@@ -213,7 +214,6 @@ def _install_one(
         backup_root = destination.parent / ".ads-agent-backups"
         backup_root.mkdir(parents=True, exist_ok=True)
         backup = backup_root / f"{skill_name}-{_backup_stamp()}"
-        shutil.move(str(destination), str(backup))
 
     temporary = Path(tempfile.mkdtemp(prefix=f".{skill_name}.", dir=destination.parent))
     try:
@@ -232,7 +232,23 @@ def _install_one(
             json.dumps(marker, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        os.replace(temporary, destination)
+        # Finish staging before moving the old skill. Windows scanners can
+        # briefly hold a freshly written directory open during replacement.
+        if backup is not None:
+            destination.rename(backup)
+        try:
+            for attempt in range(5):
+                try:
+                    os.replace(temporary, destination)
+                    break
+                except PermissionError as exc:
+                    if getattr(exc, "winerror", None) not in (5, 32) or attempt == 4:
+                        raise
+                    time.sleep(0.05 * 2**attempt)
+        except OSError:
+            if backup is not None and not destination.exists():
+                backup.rename(destination)
+            raise
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)

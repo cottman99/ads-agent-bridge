@@ -19,7 +19,6 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +45,7 @@ try:
     from .context import (
         ContextRegistry,
         _dds_path,
+        _selection_summary,
         compute_cellview_fingerprint,
         parse_ads_version,
     )
@@ -53,6 +53,7 @@ except ImportError:
     from context import (
         ContextRegistry,
         _dds_path,
+        _selection_summary,
         compute_cellview_fingerprint,
         parse_ads_version,
     )
@@ -812,44 +813,58 @@ class _Runtime:
         dds_selected: list[Any] = []
         if self.profile == "dds":
             dds_mod = self.namespace.get("dds")
-            target_dds_hint = str(
-                args.get("expected_cellview") or args.get("cellview") or ""
-            ).strip()
-            target_file_hint, target_page_hint = (
-                target_dds_hint.split("#", 1) if "#" in target_dds_hint else (target_dds_hint, "")
-            )
-            if dds_mod is not None and hasattr(dds_mod, "get_dds_files"):
-                with suppress(Exception):
-                    open_files = list(dds_mod.get_dds_files() or [])
-                    for candidate in open_files:
-                        cand_name = str(getattr(candidate, "name", "") or "").strip()
-                        if target_file_hint and (
-                            cand_name == target_file_hint
-                            or Path(cand_name).name == Path(target_file_hint).name
-                        ):
-                            dds_file_obj = candidate
-                            break
-                    if dds_file_obj is None and open_files:
-                        dds_file_obj = open_files[0]
-            if dds_file_obj is not None:
-                dds_path_str = str(getattr(dds_file_obj, "name", "") or "").strip() or None
-                with suppress(Exception):
-                    ds_val = getattr(dds_file_obj, "default_dataset", None)
-                    if ds_val:
-                        dds_default_dataset = str(ds_val)
-                with suppress(Exception):
-                    pages = list(getattr(dds_file_obj, "pages", None) or [])
-                    if target_page_hint:
-                        for p in pages:
-                            if str(getattr(p, "name", "") or "") == target_page_hint:
-                                dds_page_name = target_page_hint
-                                dds_selected = list(getattr(p, "selected_objects", None) or [])
-                                break
-                    if dds_page_name is None and pages:
-                        dds_page_name = str(getattr(pages[0], "name", "") or "") or None
-                if not dds_selected:
-                    with suppress(Exception):
-                        dds_selected = list(getattr(dds_file_obj, "selected_objects", None) or [])
+            hint = str(args.get("expected_cellview") or expected_cellview or "").strip()
+            file_hint, _, page_hint = hint.partition("#")
+            if ".dds#" in hint.lower():
+                split = hint.lower().index(".dds#") + 4
+                file_hint, page_hint = hint[:split], hint[split + 1 :]
+            files = list(dds_mod.get_dds_files() or []) if dds_mod is not None else []
+            matches = []
+            for candidate in files:
+                win = self._select_dds_window(candidate)
+                path = _dds_path(candidate, win) or str(getattr(candidate, "name", ""))
+                if file_hint:
+                    if Path(file_hint).name != file_hint:
+                        if not _same_path(path, file_hint):
+                            continue
+                    elif Path(path).name not in (file_hint, file_hint + ".dds"):
+                        continue
+                matches.append((candidate, path, win))
+            if len(matches) > 1 or (hint and not matches):
+                raise ExecutionError("target_changed", "DDS file is missing or ambiguous")
+            if matches:
+                dds_file_obj, dds_path_str, window = matches[0]
+                ds = getattr(dds_file_obj, "default_dataset", None)
+                dds_default_dataset = str(ds) if ds else None
+                pages = list(getattr(dds_file_obj, "pages", ()) or ())
+                page = getattr(window, "current_page", None)
+                if page_hint:
+                    found = [p for p in pages if getattr(p, "name", None) == page_hint]
+                    if len(found) != 1:
+                        raise ExecutionError("target_changed", "DDS page is missing or ambiguous")
+                    page = found[0]
+                elif page is None and len(pages) == 1:
+                    page = pages[0]
+                if page is not None:
+                    dds_page_name = str(getattr(page, "name", "") or "") or None
+                # Empty page selection is authoritative. Never borrow another page's objects.
+                source = page if page is not None else dds_file_obj
+                dds_selected = list(getattr(source, "selected_objects", ()) or ())
+            expected = args.get("expected_selection")
+            if expected is not None:
+                current = _selection_summary(dds_selected)["items"]
+                keys = ("uid", "kind", "name", "expression")
+                if (
+                    len(dds_selected) != len(expected)
+                    or len(current) != len(expected)
+                    or any(
+                        any(a.get(k) != b.get(k) for k in keys if k in a)
+                        for a, b in zip(expected, current, strict=True)
+                    )
+                ):
+                    raise ExecutionError(
+                        "target_changed", "DDS selection changed. Copy for AI again."
+                    )
 
         context = {
             "workspace": workspace,

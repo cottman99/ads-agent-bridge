@@ -22,6 +22,19 @@ from ads_agent_bridge.addon.AdsAgentBridge.context import ContextRegistry
 from ads_agent_bridge.models import AdsInstance
 
 
+@pytest.mark.parametrize("explicit", [True, False])
+def test_pasted_session_does_not_follow_another_process_or_reused_pid(explicit):
+    adapter = runtime_adapter.AdsAdapter()
+    active = dict(slot="ads2026", pid=101, port=8755, session_id="ads-101", reachable=True)
+    target = {"session": dict(pid=101, port=8755, session_id="ads-101")}
+    if explicit:
+        target["slot"] = "ads2026"
+    assert adapter._select_live_session(target, {}, "dds", probed=[active]) == ("ads2026", 101)
+    for mismatch in (dict(pid=102), dict(port=8756), dict(session_id="new"), dict(reachable=False)):
+        with pytest.raises(runtime_adapter.ExecutionError, match="no longer available"):
+            adapter._select_live_session(target, {}, "dds", probed=[dict(active, **mismatch)])
+
+
 def _make_instance(tmp_path: Path) -> AdsInstance:
     docs = tmp_path / "ads" / "doc"
     docs.mkdir(parents=True, exist_ok=True)

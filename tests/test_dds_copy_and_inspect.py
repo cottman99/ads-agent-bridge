@@ -4,6 +4,8 @@ import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
+import pytest
+
 from ads_agent_bridge.addon.AdsAgentBridge.context import ContextRegistry
 
 
@@ -160,3 +162,34 @@ def test_dds_server_eda_inspect_populates_dds_context(tmp_path: Path) -> None:
     payload = out["result"].get("result") or out["result"].get("value") or out["result"]
     assert payload["selected_count"] == 1
     assert payload["first_title"] == "S21 / S11 Bandpass Response"
+
+
+@pytest.mark.parametrize("mode", ["inspect", "live_patch"])
+def test_dds_never_substitutes_a_different_file_page_or_selection(tmp_path, mode):
+    server = _load_server_runtime()("dds", "dds")
+    from ads_agent_bridge.addon.AdsAgentBridge.server import ExecutionError
+
+    def report(folder):
+        page = SimpleNamespace(name="Empty", selected_objects=[])
+        return SimpleNamespace(
+            name=str(tmp_path / folder / "Report.dds"), pages=[page], selected_objects=[RectPlot()]
+        )
+
+    a, b = report("a"), report("b")
+    server.namespace = {"dds": SimpleNamespace(get_dds_files=lambda: [a, b])}
+    args = {
+        "mode": mode,
+        "code": "def run(api, ctx):\n    return {'n': len(ctx['selected_objects']), 'path': ctx['dds_path']}",
+    }
+    result = server._eda_live_run(dict(args, cellview=b.name + "#Empty"))
+    assert result["result"] == {"n": 0, "path": b.name}
+    for target in ("Report.dds#Empty", b.name + "#Gone", str(tmp_path / "Closed.dds")):
+        with pytest.raises(ExecutionError, match="missing or ambiguous"):
+            server._eda_live_run(dict(args, cellview=target))
+    with pytest.raises(ExecutionError, match="selection changed"):
+        server._eda_live_run(
+            dict(args, cellview=b.name + "#Empty", expected_selection=[{"uid": 123}])
+        )
+    b.pages[0].selected_objects = [RectPlot()]
+    with pytest.raises(ExecutionError, match="selection changed"):
+        server._eda_live_run(dict(args, cellview=b.name + "#Empty", expected_selection=[]))
