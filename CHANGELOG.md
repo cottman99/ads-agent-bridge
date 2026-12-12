@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0a6 - 2026-12-12
+
+- Ship the verified Windows pipx setup instructions with DDS trace identity checks and the matching runtime.
+
 ## 0.6.0a5 - 2026-12-12
 
 - Copy a DDS trace or marker and resolve its expression, axes and values when available. A live inspection or patch now stops if the original session, file, page or selection has changed.
