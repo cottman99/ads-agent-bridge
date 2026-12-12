@@ -84,6 +84,8 @@ flowchart LR
 
 ### 场景 A — 本机单机模式（AI 客户端与 ADS 在同一台电脑）
 
+如果 pipx 提示 uv 版本不兼容，请在当前 PowerShell 会话执行 `$env:PIPX_DEFAULT_BACKEND='pip'` 后重试。
+
 ```console
 # 1. 连带依赖安装 ads-agent-bridge 与 eda-runtime（Protocol v2）
 pipx install --include-deps "ads-agent-bridge==0.6.0a5"
