@@ -166,3 +166,34 @@ def test_force_replaces_unmanaged_skill_only_after_backup(tmp_path: Path) -> Non
     assert blocked["status"] == "conflict"
     assert replaced["status"] == "ready"
     assert Path(replaced["backup"], "SKILL.md").read_text(encoding="utf-8") == "user bridge skill"
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_directory_lock_retries_or_preserves_previous_skill(tmp_path, monkeypatch, persistent):
+    from ads_agent_bridge import skill_installer as installer
+
+    root = tmp_path / "skills"
+    install_skills("bridge", root=root)
+    dest = root / "ads-agent-bridge"
+    (dest / "SKILL.md").write_text("previous", encoding="utf-8")
+    replace = installer.os.replace
+    attempts = []
+
+    def locked(source, target):
+        attempts.append(target)
+        if persistent or len(attempts) == 1:
+            exc = PermissionError("temporary lock")
+            exc.winerror = 5
+            raise exc
+        return replace(source, target)
+
+    monkeypatch.setattr(installer.os, "replace", locked)
+    monkeypatch.setattr(installer.time, "sleep", lambda delay: None)
+    if persistent:
+        with pytest.raises(PermissionError):
+            install_skills("bridge", root=root, force=True)
+        assert (dest / "SKILL.md").read_text(encoding="utf-8") == "previous"
+    else:
+        install_skills("bridge", root=root, force=True)
+        assert len(attempts) == 2
+        assert (dest / "SKILL.md").read_text(encoding="utf-8") != "previous"

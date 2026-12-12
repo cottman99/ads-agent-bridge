@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0a5 - 2026-12-12
+
+- Copy a DDS trace or marker and resolve its expression, axes and values when available. A live inspection or patch now stops if the original session, file, page or selection has changed.
+
 ## 0.6.0a4 - 2026-12-10
 
 - **Bilingual README alignment & stale benchmark removal**: Align `README.md` and `README.zh-CN.md` with `v0.6.0a4` (`save_policy`, retired programmatic `eda.rollback`, Qt `postEvent` UI dispatch, streamlined `/ui`), remove outdated pre-v0.6.0a4 latency and ADS 2027 official MCP comparisons pending re-benchmarking, and bump `eda-bridge-runtime>=0.6.0a4,<0.7`.
