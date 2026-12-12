@@ -84,6 +84,8 @@ Prerequisites: licensed **Keysight ADS** (**ADS 2025+** stable; **ADS 2024 Updat
 
 ### Option A — Single PC (AI Client + ADS on One Machine)
 
+If pipx reports an incompatible uv version, set `$env:PIPX_DEFAULT_BACKEND='pip'` in this PowerShell session and retry.
+
 ```console
 # 1. Install ads-agent-bridge + eda-runtime CLI together (Protocol v2)
 pipx install --include-deps "ads-agent-bridge==0.6.0a5"
