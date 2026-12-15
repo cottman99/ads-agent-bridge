@@ -110,7 +110,7 @@ Expected green check from `eda-runtime doctor --probe`:
 2. **On your laptop**: install `eda-bridge-runtime` and `ads-agent-bridge` in the same Python environment (so `connect` can bundle the SSH Worker Kernel) and provision in one command:
 
 ```console
-python -m pip install "eda-bridge-runtime==0.6.0a7" "ads-agent-bridge==0.6.0a7"
+python -m pip install "eda-bridge-runtime==0.6.0a7.post1" "ads-agent-bridge==0.6.0a7"
 eda-runtime connect --ssh user@ads-host
 eda-runtime doctor --probe
 # Optional: start loopback /ui console, Streamable HTTP /mcp, or opt-in remote clipboard mirror

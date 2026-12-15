@@ -107,10 +107,10 @@ eda-runtime doctor --probe
 ### 场景 B — 本地主控端（Windows / macOS / Linux）+ 远程 Linux ADS 服务器（SSH）
 
 1. **在远程 Linux ADS 服务器上**：`pipx install "ads-agent-bridge==0.6.0a7"` 并执行 `ads-agent setup`。
-2. **在本地主控电脑上**：安装 `eda-bridge-runtime==0.6.0a7` 与 `ads-agent-bridge==0.6.0a7`，一条命令完成 SSH Worker Kernel 分发与注册：
+2. **在本地主控电脑上**：安装 `eda-bridge-runtime==0.6.0a7.post1` 与 `ads-agent-bridge==0.6.0a7`，一条命令完成 SSH Worker Kernel 分发与注册：
 
 ```console
-python -m pip install "eda-bridge-runtime==0.6.0a7" "ads-agent-bridge==0.6.0a7"
+python -m pip install "eda-bridge-runtime==0.6.0a7.post1" "ads-agent-bridge==0.6.0a7"
 eda-runtime connect --ssh user@ads-host
 eda-runtime doctor --probe
 # 可选：启动本机 /ui 控制台、Streamable HTTP /mcp 或按需开启远程剪贴板镜像
