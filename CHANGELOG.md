@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0a7 - 2026-12-15
+
+- Use the updated Runtime for remote Copy for AI and reconnects. Check the trace name after switching plots and copy again when the selection changes.
+
 ## 0.6.0a6 - 2026-12-12
 
 - Ship the verified Windows pipx setup instructions with DDS trace identity checks and the matching runtime.

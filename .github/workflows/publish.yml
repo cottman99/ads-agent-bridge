@@ -8,7 +8,7 @@ on:
       tag:
         description: Existing release tag to publish
         required: true
-        default: v0.6.0a6
+        default: v0.6.0a7
 
 permissions:
   contents: read
