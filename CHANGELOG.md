@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0a8 - 2026-12-17
+
+- Copy a schematic selection or DDS trace into your question. The local and remote setup guides now install Runtime 0.6.0a8.
+
 ## 0.6.0a7 - 2026-12-15
 
 - Use the updated Runtime for remote Copy for AI and reconnects. Check the trace name after switching plots and copy again when the selection changes.
