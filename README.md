@@ -111,7 +111,7 @@ python -m pip install "ads-agent-bridge[rich]==0.6.0a8.post1"
 python -m pip check
 ```
 
-Python 3.11+ uses Pillow 13. Python 3.10 uses MSS. Recreate an older 3.10 environment to avoid leaving an unused copy of Pillow behind. Linux capture requires an X11 display.
+Python 3.11+ uses Pillow 13. Python 3.10 uses MSS. Linux capture requires an X11 display. Rich HTML conversion uses Selectolax and html2text. Use a fresh environment when upgrading because pip may leave unused packages installed, including older Pillow on Python 3.10 and Soup Sieve on all versions.
 
 ### Option B — Laptop AI Client (Windows / macOS / Linux) + Remote Linux ADS Server (SSH)
 

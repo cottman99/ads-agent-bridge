@@ -34,7 +34,7 @@ Changelog = "https://github.com/cottman99/ads-agent-bridge/blob/main/CHANGELOG.m
 
 [project.optional-dependencies]
 rich = [
-  "beautifulsoup4>=4.12,<5",
+  "selectolax>=1.0.2,<2",
   "html2text>=2024.2.26,<2027",
   "Pillow>=13.0.0,<14; python_version >= '3.11'",
   "mss>=10.2,<11; python_version < '3.11'",

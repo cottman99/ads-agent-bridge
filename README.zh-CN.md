@@ -111,7 +111,7 @@ python -m pip install "ads-agent-bridge[rich]==0.6.0a8.post1"
 python -m pip check
 ```
 
-Python 3.11 及以上使用 Pillow 13，Python 3.10 使用 MSS。已有的 3.10 环境请重建，避免残留旧版 Pillow。Linux 截图需要 X11 显示会话。
+Python 3.11 及以上使用 Pillow 13，Python 3.10 使用 MSS。Linux 截图需要 X11 显示会话。增强文档转换使用 Selectolax 和 html2text。升级时建议新建环境，避免 pip 在 Python 3.10 上保留旧版 Pillow，或在各版本上保留不再使用的 Soup Sieve。
 
 ### 场景 B — 本地主控端（Windows / macOS / Linux）+ 远程 Linux ADS 服务器（SSH）
 

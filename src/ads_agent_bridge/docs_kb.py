@@ -129,28 +129,29 @@ def _page_record(domain: str, root: Path, path: Path) -> tuple[str, str, str, st
     )
 
 
-def _normalized_title(soup, path: Path, content=None) -> str:
+def _normalized_title(tree, path: Path, content) -> str:
     # The visible page heading is the canonical document title. ADS Sphinx
     # packages append product/build branding to <title>, which is useful in a
     # browser tab but becomes duplicated retrieval noise in Markdown.
-    first_heading = content.find("h1") if content is not None else None
+    first_heading = content.css_first("h1")
     if first_heading is not None:
-        heading = " ".join(first_heading.get_text(" ", strip=True).split())
+        heading = " ".join(first_heading.text(separator=" ", strip=True).split())
         if heading:
             return heading
-    title = " ".join((soup.title.get_text(" ", strip=True) if soup.title else path.stem).split())
+    node = tree.css_first("title")
+    title = " ".join(node.text(separator=" ", strip=True).split()) if node else path.stem
     title = _strip_product_branding(title)
     return title or path.stem
 
 
-def _main_content(soup):
+def _main_content(tree):
     content = next(
-        (node for selector in MAIN_CONTENT_SELECTORS if (node := soup.select_one(selector))),
+        (node for selector in MAIN_CONTENT_SELECTORS if (node := tree.css_first(selector))),
         None,
     )
     if content is None:
-        content = soup.body or soup
-    removable = content.select(
+        content = tree.body or tree.root
+    removable = content.css(
         "script, style, noscript, template, nav, aside, form, header, footer, "
         "#buildmetadata, a.headerlink, .rst-footer-buttons, .wy-breadcrumbs"
     )
@@ -173,22 +174,22 @@ def _markdown_record(domain: str, root: Path, path: Path) -> tuple[str, str]:
     raw = path.read_text(encoding="utf-8", errors="ignore")
     try:
         import html2text
-        from bs4 import BeautifulSoup
+        from selectolax.lexbor import LexborHTMLParser
     except ImportError:
         html_title, first_h1, raw_markdown = html_to_markdown(raw, skip_internal_links=True)
         title = first_h1 or _strip_product_branding(html_title or "") or path.stem
         markdown = _clean_markdown(raw_markdown, title)
     else:
-        soup = BeautifulSoup(raw, "html.parser")
-        content = _main_content(soup)
-        title = _normalized_title(soup, path, content)
+        tree = LexborHTMLParser(raw)
+        content = _main_content(tree)
+        title = _normalized_title(tree, path, content)
         converter = html2text.HTML2Text()
         converter.body_width = 0
         converter.ignore_images = True
         converter.ignore_emphasis = False
         converter.ignore_links = False
         converter.skip_internal_links = True
-        markdown = _clean_markdown(converter.handle(str(content)), title)
+        markdown = _clean_markdown(converter.handle(content.html), title)
     header = f"# {title}\n\nSource: `{path}`\n\n"
     return title, header + markdown + ("\n" if markdown else "")
 
