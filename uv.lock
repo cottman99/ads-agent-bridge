@@ -7,7 +7,7 @@ resolution-markers = [
 
 [[package]]
 name = "ads-agent-bridge"
-version = "0.6.0a8.post1"
+version = "0.6.0a8.post2"
 source = { editable = "." }
 dependencies = [
     { name = "eda-bridge-runtime" },

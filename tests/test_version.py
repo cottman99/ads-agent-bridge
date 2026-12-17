@@ -9,7 +9,7 @@ def test_runtime_version_matches_package_metadata():
     match = re.search(r'^version = "([^"]+)"$', pyproject, re.MULTILINE)
 
     assert match is not None
-    assert match.group(1) == "0.6.0a8.post1"
+    assert match.group(1) == "0.6.0a8.post2"
     assert __version__ == match.group(1)
 
 

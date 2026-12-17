@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0a8.post2 - 2026-12-17
+
+- Update the optional Pi benchmark adapter to MCP SDK 1.32.2 and refresh six vulnerable transitive dependencies. Run `npm ci --ignore-scripts` in `scripts/benchmark_support/pi-ads-mcp` after updating the source. The Python runtime dependencies are unchanged.
+
 ## 0.6.0a8.post1 - 2026-12-17
 
 - Install the optional `rich` extra with Pillow 13 on Python 3.11+ or MSS on Python 3.10. This removes the old Pillow dependency from the 3.10 path and keeps targeted PNG capture and enhanced documentation conversion available.
