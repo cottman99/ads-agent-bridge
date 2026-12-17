@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ads-agent-bridge"
-version = "0.6.0a8"
+version = "0.6.0a8.post1"
 description = "Unofficial local documentation and automation bridge for Keysight ADS"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -34,9 +34,10 @@ Changelog = "https://github.com/cottman99/ads-agent-bridge/blob/main/CHANGELOG.m
 
 [project.optional-dependencies]
 rich = [
-  "beautifulsoup4>=4.12,<5",
+  "selectolax>=1.0.2,<2",
   "html2text>=2024.2.26,<2027",
-  "Pillow>=11.2.1,<13",
+  "Pillow>=13.0.0,<14; python_version >= '3.11'",
+  "mss>=10.2,<11; python_version < '3.11'",
   "python-xlib>=0.33,<1; sys_platform == 'linux'",
 ]
 test = ["pytest>=8,<10"]
