@@ -4,7 +4,9 @@ import ctypes
 import hashlib
 import json
 import os
+import sys
 import time
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -330,26 +332,41 @@ def _linux_capture(
     target: dict[str, Any],
     path: Path,
 ) -> None:
-    from PIL import Image
     from Xlib import X
 
-    connection = _linux_connection(display_name, xauthority)
-    raw_id = _normalize_window_id(target["window_id"])
-    observed = _linux_window_details(connection, raw_id)
-    _require_same_window(target, observed)
-    window = connection.create_resource_object("window", raw_id)
-    geometry = target["geometry"]
-    width, height = int(geometry["width"]), int(geometry["height"])
-    raw = window.get_image(0, 0, width, height, X.ZPixmap, 0xFFFFFFFF).data
+    with closing(_linux_connection(display_name, xauthority)) as connection:
+        raw_id = _normalize_window_id(target["window_id"])
+        observed = _linux_window_details(connection, raw_id)
+        _require_same_window(target, observed)
+        window = connection.create_resource_object("window", raw_id)
+        geometry = target["geometry"]
+        width, height = int(geometry["width"]), int(geometry["height"])
+        raw = window.get_image(0, 0, width, height, X.ZPixmap, 0xFFFFFFFF).data
+    _save_x11_png(raw, width, height, path)
+
+
+def _save_x11_png(raw: bytes, width: int, height: int, path: Path) -> None:
     if len(raw) == width * height * 4:
-        image = Image.frombytes("RGB", (width, height), raw, "raw", "BGRX")
+        stride = 4
     elif len(raw) == width * height * 3:
-        image = Image.frombytes("RGB", (width, height), raw, "raw", "BGR")
+        stride = 3
     else:
-        connection.close()
         raise HostUiError(f"Unsupported X11 image buffer size: {len(raw)} for {width}x{height}")
-    connection.close()
-    image.save(path, format="PNG")
+    if sys.version_info < (3, 11):
+        # Pillow 13 requires Python 3.11. Keep the X11 window capture bound to
+        # its original display and only pass the RGB buffer to the PNG encoder.
+        from mss.tools import to_png
+
+        rgb = bytearray(width * height * 3)
+        for channel in range(3):
+            rgb[channel::3] = raw[2 - channel :: stride]
+        to_png(bytes(rgb), (width, height), output=path)
+    else:
+        from PIL import Image
+
+        mode = "BGRX" if stride == 4 else "BGR"
+        with Image.frombytes("RGB", (width, height), raw, "raw", mode) as image:
+            image.save(path, format="PNG")
 
 
 def _linux_activate(connection, window) -> None:
@@ -494,9 +511,9 @@ def _windows_candidate_windows(pids: set[int]) -> list[dict[str, Any]]:
 
 
 def _windows_enable_dpi_awareness() -> None:
-    """Keep User32 geometry, Pillow capture, and click coordinates in one space.
+    """Keep User32 geometry, screen capture, and click coordinates in one space.
 
-    Windows virtualizes coordinates for DPI-unaware callers while Pillow grabs
+    Windows virtualizes coordinates for DPI-unaware callers while capture uses
     physical desktop pixels. A thread-local per-monitor context is preferred so
     every short-lived CLI invocation observes and acts in physical client
     pixels, including on mixed-DPI desktops.
@@ -534,7 +551,11 @@ def _windows_enable_dpi_awareness() -> None:
 
 
 def _windows_capture(target: dict[str, Any], path: Path) -> None:
-    from PIL import ImageGrab
+    if sys.version_info < (3, 11):
+        from mss import MSS
+        from mss.tools import to_png
+    else:
+        from PIL import ImageGrab
 
     _windows_require_target(target)
     ctypes.WinDLL("user32", use_last_error=True).SetForegroundWindow(
@@ -545,10 +566,15 @@ def _windows_capture(target: dict[str, Any], path: Path) -> None:
     geometry = target["geometry"]
     left, top = int(geometry["x"]), int(geometry["y"])
     right, bottom = left + int(geometry["width"]), top + int(geometry["height"])
-    image = ImageGrab.grab(
-        bbox=(left, top, right, bottom), include_layered_windows=True, all_screens=True
-    )
-    image.save(path, format="PNG")
+    if sys.version_info < (3, 11):
+        with MSS() as capture:
+            shot = capture.grab((left, top, right, bottom))
+            to_png(shot.rgb, shot.size, output=path)
+    else:
+        with ImageGrab.grab(
+            bbox=(left, top, right, bottom), include_layered_windows=True, all_screens=True
+        ) as image:
+            image.save(path, format="PNG")
 
 
 def _windows_click(target: dict[str, Any], x: int, y: int) -> None:

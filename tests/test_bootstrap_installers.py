@@ -87,6 +87,8 @@ def test_windows_installer_bootstraps_when_selected_python_has_no_pipx(
         env=environment,
         capture_output=True,
         text=True,
+        # Windows PowerShell can mix local console and UTF-8 pip output.
+        errors="replace",
         timeout=240,
     )
 

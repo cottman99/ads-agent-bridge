@@ -49,7 +49,7 @@ client-relative and is rejected when the session state, candidate PID, window
 identity, geometry, coordinate space, fingerprint, visibility, bounds, risk,
 or authorization no longer matches. On Windows the CLI enters a per-monitor
 DPI-aware context before reading geometry, capturing, or posting input, so
-User32, Pillow, and the target share physical client pixels even on a mixed-DPI
+User32, the capture backend, and the target share physical client pixels even on a mixed-DPI
 desktop. There are no product-name, title-to-button, row, or absolute-coordinate
 rules in the package. The Agent must take a new snapshot after every meaningful
 UI transition and verify the expected effect.
